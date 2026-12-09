@@ -101,7 +101,7 @@
             <div id="fs-api-warning" class="alert alert-danger hidden">
               <strong>File System Access API Unavailable:</strong>
               Your current browser or context does not support <code>window.showDirectoryPicker</code>.
-              Please open this app via <code>http://localhost:8080</code> (or HTTPS) in a Chromium-based browser (Chrome, Edge, Brave).
+              Please open <code>index.html</code> from a local drive (or via <code>http://localhost:8080</code> / HTTPS) in a Chromium-based browser (Chrome, Edge, Brave).
             </div>
 
             <div class="onboarding-actions">
@@ -301,7 +301,11 @@
           this.activeModuleId = moduleId;
           this._updateSidebarActive(moduleId);
           if (window.location.hash !== `#${moduleId}`) {
-            history.replaceState(null, '', `#${moduleId}`);
+            try {
+              history.replaceState(null, '', `#${moduleId}`);
+            } catch (_) {
+              window.location.hash = moduleId;
+            }
           }
 
           const ctx = { ...this.getContext(), params };

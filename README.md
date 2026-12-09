@@ -16,7 +16,8 @@ Zero-dependency, local-first, 100% portable SysAdmin personal workspace web app 
   - `js/notes.js`: Split-pane Markdown editor & live previewer, `Ctrl+V` clipboard image capture to `assets/`, ObjectURL lifecycle cleanup, and fenced code block copy buttons.
 
 ## Quick Start
+Open `index.html` directly in a Chromium-based browser (Chrome, Edge, Brave) from a local drive (`file:///.../index.html`), **or** serve it locally:
 ```bash
 python -m http.server 8080
 ```
-Open `http://localhost:8080` in a Chromium-based browser (Chrome, Edge, Brave) and click **Connect / Switch Workspace** to mount a local folder.
+Then click **Connect / Switch Workspace** to mount a local folder.
