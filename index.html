@@ -4,6 +4,16 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SysAdmin Ops Desk — Local-First Workspace</title>
+  <script>
+    (() => {
+      try {
+        const savedTheme = localStorage.getItem('opsdesk_theme');
+        if (savedTheme === 'light' || savedTheme === 'dark') {
+          document.documentElement.dataset.theme = savedTheme;
+        }
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -33,6 +43,10 @@
       </div>
 
       <div class="topbar-right">
+        <button id="theme-toggle-btn" class="btn btn-secondary" type="button" title="Switch between Black (Dark) and White (Light) mode" aria-label="Toggle Black or White theme">
+          <span id="theme-toggle-icon" aria-hidden="true"></span>
+          <span id="theme-toggle-label">Light Mode</span>
+        </button>
         <button id="reconnect-workspace-btn" class="btn btn-secondary hidden" type="button" title="Re-authorize previously mounted workspace folder">
           Reconnect
         </button>
@@ -47,7 +61,12 @@
     <div class="workspace-body">
       <!-- Sidebar Navigation -->
       <aside id="sidebar" class="sidebar" role="navigation" aria-label="Workspace modules">
-        <div class="sidebar-section-label">MODULES</div>
+        <div class="sidebar-header">
+          <span class="sidebar-section-label">MODULES</span>
+          <button id="sidebar-collapse-btn" class="icon-btn sidebar-collapse-btn" type="button" aria-label="Collapse modules panel" title="Collapse Modules Panel">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+        </div>
         <nav id="sidebar-nav" class="sidebar-nav"></nav>
 
         <div class="sidebar-footer">
@@ -337,6 +356,7 @@
             btn.type = 'button';
             btn.className = 'nav-item';
             btn.dataset.moduleId = mod.id;
+            btn.title = mod.title;
             if (mod.id === this.activeModuleId) {
               btn.classList.add('active');
             }
@@ -448,7 +468,11 @@
         const reconnectBtn = document.getElementById('reconnect-workspace-btn');
         const onboardingReconnectBtn = document.getElementById('onboarding-reconnect-btn');
         const sidebarToggle = document.getElementById('sidebar-toggle-btn');
+        const sidebarCollapseBtn = document.getElementById('sidebar-collapse-btn');
         const sidebar = document.getElementById('sidebar');
+        const themeToggleBtn = document.getElementById('theme-toggle-btn');
+        const themeToggleIcon = document.getElementById('theme-toggle-icon');
+        const themeToggleLabel = document.getElementById('theme-toggle-label');
         const modalCloseBtn = document.getElementById('modal-close-btn');
         const modalBackdrop = document.getElementById('modal-backdrop');
         const statusPill = document.getElementById('workspace-status-pill');
@@ -461,6 +485,62 @@
         if (!('showDirectoryPicker' in window)) {
           fsWarning.classList.remove('hidden');
         }
+
+        // Theme (Black / White mode) initialization & toggle
+        const SUN_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+        const MOON_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+        const applyTheme = (theme) => {
+          const normalized = theme === 'light' ? 'light' : 'dark';
+          document.documentElement.dataset.theme = normalized;
+          try { localStorage.setItem('opsdesk_theme', normalized); } catch (_) {}
+          if (normalized === 'light') {
+            themeToggleIcon.innerHTML = MOON_ICON;
+            themeToggleLabel.textContent = 'Black';
+            themeToggleBtn.title = 'Switch to Black (Dark) mode';
+          } else {
+            themeToggleIcon.innerHTML = SUN_ICON;
+            themeToggleLabel.textContent = 'White';
+            themeToggleBtn.title = 'Switch to White (Light) mode';
+          }
+          bus.emit('ui:theme-changed', { theme: normalized });
+        };
+
+        applyTheme(document.documentElement.dataset.theme || 'dark');
+
+        themeToggleBtn.addEventListener('click', () => {
+          const current = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+          const next = current === 'light' ? 'dark' : 'light';
+          applyTheme(next);
+          if (kernel.storage && kernel.storage.isConnected()) {
+            kernel.storage.updateSettings({ theme: next });
+          }
+        });
+
+        // Sidebar collapse / expand (MODULES panel)
+        const CHEVRON_LEFT = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';
+        const CHEVRON_RIGHT = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+
+        const applySidebarCollapsed = (collapsed) => {
+          const isCollapsed = Boolean(collapsed);
+          sidebar.classList.toggle('collapsed', isCollapsed);
+          sidebarCollapseBtn.innerHTML = isCollapsed ? CHEVRON_RIGHT : CHEVRON_LEFT;
+          sidebarCollapseBtn.title = isCollapsed ? 'Expand Modules Panel' : 'Collapse Modules Panel';
+          sidebarCollapseBtn.setAttribute('aria-label', isCollapsed ? 'Expand modules panel' : 'Collapse modules panel');
+          sidebarCollapseBtn.setAttribute('aria-expanded', String(!isCollapsed));
+          try { localStorage.setItem('opsdesk_sidebar_collapsed', isCollapsed ? '1' : '0'); } catch (_) {}
+          bus.emit('ui:sidebar-toggled', { collapsed: isCollapsed });
+        };
+
+        try {
+          applySidebarCollapsed(localStorage.getItem('opsdesk_sidebar_collapsed') === '1');
+        } catch (_) {
+          applySidebarCollapsed(false);
+        }
+
+        sidebarCollapseBtn.addEventListener('click', () => {
+          applySidebarCollapsed(!sidebar.classList.contains('collapsed'));
+        });
 
         sidebarToggle.addEventListener('click', () => {
           sidebar.classList.toggle('open');
