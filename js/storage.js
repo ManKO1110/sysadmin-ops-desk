@@ -1,0 +1,742 @@
+(() => {
+  'use strict';
+
+  const SCHEMA_VERSION = '1.0.0';
+  const IDB_NAME = 'sysadmin-ops-desk-handles';
+  const IDB_STORE = 'workspaceHandles';
+  const IDB_KEY = 'lastWorkspace';
+  const SAVE_DEBOUNCE_MS = 400;
+
+  /**
+   * LocalStorageService encapsulates all File System Access API operations,
+   * debounced data.json persistence, Markdown note CRUD, binary asset writing,
+   * and ObjectURL lifecycle management.
+   */
+  class LocalStorageService {
+    constructor(bus, kernel) {
+      this.bus = bus;
+      this.kernel = kernel;
+
+      this.rootHandle = null;
+      this.notesHandle = null;
+      this.assetsHandle = null;
+      this.dataFileHandle = null;
+
+      this._data = this._createDefaultData();
+      this._saveTimer = null;
+      this._writeChain = Promise.resolve();
+      this._assetUrlCache = new Map();
+    }
+
+    isSupported() {
+      return typeof window !== 'undefined' && 'showDirectoryPicker' in window;
+    }
+
+    isConnected() {
+      return Boolean(this.rootHandle && this.notesHandle && this.assetsHandle && this.dataFileHandle);
+    }
+
+    getWorkspaceName() {
+      return this.rootHandle ? this.rootHandle.name : null;
+    }
+
+    _createDefaultData() {
+      const now = new Date().toISOString();
+      return {
+        meta: {
+          schemaVersion: SCHEMA_VERSION,
+          appVersion: this.kernel ? this.kernel.version : '1.0.0',
+          createdAt: now,
+          updatedAt: now,
+          revision: 1
+        },
+        settings: {
+          expiryWarningDays: 30,
+          defaultSshUser: 'root',
+          defaultSshPort: 22
+        },
+        tasks: [],
+        inventory: []
+      };
+    }
+
+    _normalizeData(raw) {
+      const defaults = this._createDefaultData();
+      const parsed = raw && typeof raw === 'object' ? raw : {};
+      return {
+        meta: {
+          ...defaults.meta,
+          ...(parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : {}),
+          schemaVersion: SCHEMA_VERSION,
+          appVersion: this.kernel ? this.kernel.version : '1.0.0'
+        },
+        settings: {
+          ...defaults.settings,
+          ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {})
+        },
+        tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+        inventory: Array.isArray(parsed.inventory) ? parsed.inventory : []
+      };
+    }
+
+    /**
+     * Prompt the user via File System Access API to mount a local directory.
+     */
+    async connectWorkspace() {
+      if (!this.isSupported()) {
+        throw new Error('File System Access API (showDirectoryPicker) is not supported in this browser.');
+      }
+      const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      await this._mountHandle(handle);
+      await this._rememberHandle(handle);
+      return this.getWorkspaceName();
+    }
+
+    /**
+     * Re-authorize the last mounted directory handle stored in IndexedDB.
+     */
+    async reconnectLastWorkspace() {
+      if (!this.isSupported()) {
+        throw new Error('File System Access API is not supported in this browser.');
+      }
+      const handle = await this._loadRememberedHandle();
+      if (!handle) {
+        throw new Error('No previously mounted workspace found. Please select a folder.');
+      }
+      const opts = { mode: 'readwrite' };
+      let perm = await handle.queryPermission(opts);
+      if (perm !== 'granted') {
+        perm = await handle.requestPermission(opts);
+      }
+      if (perm !== 'granted') {
+        throw new Error('Write permission to the workspace folder was denied.');
+      }
+      await this._mountHandle(handle);
+      return this.getWorkspaceName();
+    }
+
+    async getRememberedWorkspaceName() {
+      const handle = await this._loadRememberedHandle();
+      return handle ? handle.name : null;
+    }
+
+    /**
+     * Mount a directory handle and initialize data.json, notes/, and assets/.
+     */
+    async _mountHandle(dirHandle) {
+      this.revokeAssetUrls();
+      if (this._saveTimer) {
+        clearTimeout(this._saveTimer);
+        this._saveTimer = null;
+      }
+
+      this.rootHandle = dirHandle;
+      this.notesHandle = await dirHandle.getDirectoryHandle('notes', { create: true });
+      this.assetsHandle = await dirHandle.getDirectoryHandle('assets', { create: true });
+      this.dataFileHandle = await dirHandle.getFileHandle('data.json', { create: true });
+
+      const file = await this.dataFileHandle.getFile();
+      const text = (await file.text()).trim();
+
+      if (!text) {
+        this._data = this._createDefaultData();
+        await this._writeDataFile();
+      } else {
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch (err) {
+          throw new Error(`Invalid JSON in data.json: ${err.message}`);
+        }
+        this._data = this._normalizeData(parsed);
+      }
+
+      this.bus.emit('workspace:connected', {
+        name: this.rootHandle.name,
+        handle: this.rootHandle,
+        data: this.getData()
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // Structured Data (data.json) Read/Write & Debounced Persistence
+    // ------------------------------------------------------------------------
+
+    getData() {
+      return this._data;
+    }
+
+    getMeta() {
+      return this._data.meta;
+    }
+
+    getSettings() {
+      return this._data.settings;
+    }
+
+    updateSettings(partial) {
+      this._data.settings = { ...this._data.settings, ...partial };
+      this.scheduleSave('settings');
+      this.bus.emit('data:changed', { scope: 'settings' });
+    }
+
+    getTasks() {
+      return this._data.tasks;
+    }
+
+    saveTask(task) {
+      const now = new Date().toISOString();
+      const idx = this._data.tasks.findIndex((t) => t.id === task.id);
+      if (idx >= 0) {
+        this._data.tasks[idx] = {
+          ...this._data.tasks[idx],
+          ...task,
+          updatedAt: now
+        };
+      } else {
+        this._data.tasks.unshift({
+          id: task.id || this.kernel.uid('tsk'),
+          title: task.title || 'Untitled Task',
+          description: task.description || '',
+          status: task.status || 'todo',
+          priority: task.priority || 'P3',
+          hostname: task.hostname || '',
+          dueDate: task.dueDate || '',
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+      this.scheduleSave('tasks');
+      this.bus.emit('tasks:updated', this._data.tasks);
+      this.bus.emit('data:changed', { scope: 'tasks' });
+    }
+
+    deleteTask(taskId) {
+      this._data.tasks = this._data.tasks.filter((t) => t.id !== taskId);
+      this.scheduleSave('tasks');
+      this.bus.emit('tasks:updated', this._data.tasks);
+      this.bus.emit('data:changed', { scope: 'tasks' });
+    }
+
+    getInventory() {
+      return this._data.inventory;
+    }
+
+    saveHost(host) {
+      const now = new Date().toISOString();
+      const normalized = {
+        ...host,
+        sshPort: Number(host.sshPort) || this._data.settings.defaultSshPort || 22,
+        sshUser: (host.sshUser || this._data.settings.defaultSshUser || 'root').trim(),
+        environment: host.environment || 'Prod'
+      };
+      const idx = this._data.inventory.findIndex((h) => h.id === normalized.id);
+      if (idx >= 0) {
+        this._data.inventory[idx] = {
+          ...this._data.inventory[idx],
+          ...normalized,
+          updatedAt: now
+        };
+      } else {
+        this._data.inventory.unshift({
+          id: normalized.id || this.kernel.uid('srv'),
+          hostname: normalized.hostname || 'unnamed-host',
+          ip: normalized.ip || '',
+          sshUser: normalized.sshUser,
+          sshPort: normalized.sshPort,
+          osModel: normalized.osModel || '',
+          environment: normalized.environment,
+          expiryDate: normalized.expiryDate || '',
+          notes: normalized.notes || '',
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+      this.scheduleSave('inventory');
+      this.bus.emit('inventory:updated', this._data.inventory);
+      this.bus.emit('data:changed', { scope: 'inventory' });
+    }
+
+    deleteHost(hostId) {
+      this._data.inventory = this._data.inventory.filter((h) => h.id !== hostId);
+      this.scheduleSave('inventory');
+      this.bus.emit('inventory:updated', this._data.inventory);
+      this.bus.emit('data:changed', { scope: 'inventory' });
+    }
+
+    scheduleSave(reason = 'auto') {
+      if (!this.isConnected()) return;
+      if (this._saveTimer) {
+        clearTimeout(this._saveTimer);
+      }
+      this._saveTimer = setTimeout(() => {
+        this._saveTimer = null;
+        this.flushSave(reason);
+      }, SAVE_DEBOUNCE_MS);
+    }
+
+    async flushSave(reason = 'flush') {
+      if (!this.isConnected()) return;
+      return this._enqueueWrite(async () => {
+        this.bus.emit('storage:saving', { reason, timestamp: Date.now() });
+        try {
+          this._data.meta.updatedAt = new Date().toISOString();
+          this._data.meta.revision = (Number(this._data.meta.revision) || 0) + 1;
+          await this._writeDataFile();
+          this.bus.emit('storage:saved', {
+            timestamp: Date.now(),
+            meta: { ...this._data.meta }
+          });
+        } catch (err) {
+          this.bus.emit('storage:error', { error: err, context: 'data.json' });
+          throw err;
+        }
+      });
+    }
+
+    async _writeDataFile() {
+      const writable = await this.dataFileHandle.createWritable();
+      await writable.write(JSON.stringify(this._data, null, 2) + '\n');
+      await writable.close();
+    }
+
+    _enqueueWrite(fn) {
+      const next = this._writeChain.then(fn, fn);
+      this._writeChain = next.catch(() => {});
+      return next;
+    }
+
+    // ------------------------------------------------------------------------
+    // Markdown Notes CRUD (notes/*.md)
+    // ------------------------------------------------------------------------
+
+    sanitizeNoteFilename(input) {
+      let name = String(input || '').trim();
+      // Strip path separators to prevent directory traversal
+      name = name.replace(/[\\/]+/g, '-').replace(/^\.+/, '');
+      name = name.replace(/[<>:"|?*\x00-\x1f]/g, '-').trim();
+      if (!name) {
+        throw new Error('Note filename cannot be empty.');
+      }
+      if (!name.toLowerCase().endsWith('.md')) {
+        name += '.md';
+      }
+      return name;
+    }
+
+    async listNotes() {
+      if (!this.isConnected()) return [];
+      const entries = [];
+      for await (const [name, handle] of this.notesHandle.entries()) {
+        if (handle.kind === 'file' && name.toLowerCase().endsWith('.md')) {
+          const file = await handle.getFile();
+          entries.push({
+            filename: name,
+            size: file.size,
+            lastModified: file.lastModified
+          });
+        }
+      }
+      entries.sort((a, b) => b.lastModified - a.lastModified || a.filename.localeCompare(b.filename));
+      return entries;
+    }
+
+    async readNote(filename) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const safeName = this.sanitizeNoteFilename(filename);
+      const handle = await this.notesHandle.getFileHandle(safeName);
+      const file = await handle.getFile();
+      return await file.text();
+    }
+
+    async writeNote(filename, content) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const safeName = this.sanitizeNoteFilename(filename);
+      return this._enqueueWrite(async () => {
+        this.bus.emit('storage:saving', { reason: 'note', timestamp: Date.now() });
+        try {
+          const handle = await this.notesHandle.getFileHandle(safeName, { create: true });
+          const writable = await handle.createWritable();
+          await writable.write(String(content ?? ''));
+          await writable.close();
+          this.bus.emit('storage:saved', {
+            timestamp: Date.now(),
+            meta: { ...this._data.meta }
+          });
+          this.bus.emit('notes:updated', { filename: safeName });
+          return safeName;
+        } catch (err) {
+          this.bus.emit('storage:error', { error: err, context: safeName });
+          throw err;
+        }
+      });
+    }
+
+    async createNote(filename, initialContent = '') {
+      const safeName = this.sanitizeNoteFilename(filename);
+      // Avoid silently overwriting an existing note on create
+      try {
+        await this.notesHandle.getFileHandle(safeName);
+        throw new Error(`Note "${safeName}" already exists.`);
+      } catch (err) {
+        if (err.name !== 'NotFoundError') {
+          throw err;
+        }
+      }
+      const title = safeName.replace(/\.md$/i, '');
+      const body = initialContent || `# ${title}\n\n`;
+      await this.writeNote(safeName, body);
+      return safeName;
+    }
+
+    async renameNote(oldFilename, newFilename) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const oldSafe = this.sanitizeNoteFilename(oldFilename);
+      const newSafe = this.sanitizeNoteFilename(newFilename);
+      if (oldSafe === newSafe) return newSafe;
+
+      // Ensure destination doesn't already exist
+      try {
+        await this.notesHandle.getFileHandle(newSafe);
+        throw new Error(`A note named "${newSafe}" already exists.`);
+      } catch (err) {
+        if (err.name !== 'NotFoundError') throw err;
+      }
+
+      const content = await this.readNote(oldSafe);
+      await this.writeNote(newSafe, content);
+      await this.notesHandle.removeEntry(oldSafe);
+      this.bus.emit('notes:updated', { filename: newSafe });
+      return newSafe;
+    }
+
+    async deleteNote(filename) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const safeName = this.sanitizeNoteFilename(filename);
+      await this._enqueueWrite(async () => {
+        await this.notesHandle.removeEntry(safeName);
+      });
+      this.bus.emit('notes:updated', { deleted: safeName });
+    }
+
+    // ------------------------------------------------------------------------
+    // Binary Asset Persistence (assets/) & ObjectURL Lifecycle Management
+    // ------------------------------------------------------------------------
+
+    _mimeToExt(mimeType) {
+      const map = {
+        'image/png': 'png',
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/gif': 'gif',
+        'image/webp': 'webp',
+        'image/svg+xml': 'svg',
+        'image/bmp': 'bmp'
+      };
+      return map[String(mimeType || '').toLowerCase()] || 'png';
+    }
+
+    async _generateUniqueAssetName(mimeType) {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp =
+        `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_` +
+        `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const ext = this._mimeToExt(mimeType);
+      const base = `img_${stamp}`;
+
+      let candidate = `${base}.${ext}`;
+      let counter = 1;
+      while (true) {
+        try {
+          await this.assetsHandle.getFileHandle(candidate);
+          candidate = `${base}_${counter}.${ext}`;
+          counter += 1;
+        } catch (err) {
+          if (err.name === 'NotFoundError') {
+            return candidate;
+          }
+          throw err;
+        }
+      }
+    }
+
+    /**
+     * Save a pasted image blob into assets/ and return a strict POSIX relative path.
+     * @param {Blob} blob
+     * @param {string} [explicitFilename]
+     * @returns {Promise<string>} POSIX relative path, e.g. "assets/img_20261209_115000.png"
+     */
+    async saveAsset(blob, explicitFilename = '') {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      if (!(blob instanceof Blob)) throw new Error('Expected a binary Blob for asset.');
+
+      const filename = explicitFilename
+        ? explicitFilename.replace(/[\\/]+/g, '-').replace(/^\.+/, '')
+        : await this._generateUniqueAssetName(blob.type);
+
+      await this._enqueueWrite(async () => {
+        this.bus.emit('storage:saving', { reason: 'asset', timestamp: Date.now() });
+        try {
+          const handle = await this.assetsHandle.getFileHandle(filename, { create: true });
+          const writable = await handle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          this.bus.emit('storage:saved', {
+            timestamp: Date.now(),
+            meta: { ...this._data.meta }
+          });
+        } catch (err) {
+          this.bus.emit('storage:error', { error: err, context: `assets/${filename}` });
+          throw err;
+        }
+      });
+
+      // Strictly POSIX relative path for cross-OS portability
+      return `assets/${filename}`;
+    }
+
+    /**
+     * Resolve a POSIX relative asset path (e.g. "assets/img_20261209_115000.png")
+     * to an in-memory ObjectURL via FileHandle. Cached per active note until revoked.
+     */
+    async resolveAssetUrl(relativePath) {
+      if (!this.isConnected()) return null;
+      const clean = String(relativePath || '')
+        .trim()
+        .replace(/^\.\//, '')
+        .replace(/\\/g, '/');
+
+      if (!clean.startsWith('assets/') || clean.includes('..')) {
+        return null;
+      }
+
+      if (this._assetUrlCache.has(clean)) {
+        return this._assetUrlCache.get(clean);
+      }
+
+      const relSubpath = clean.slice('assets/'.length);
+      if (!relSubpath) return null;
+
+      try {
+        const parts = relSubpath.split('/').filter(Boolean);
+        let dir = this.assetsHandle;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          dir = await dir.getDirectoryHandle(parts[i]);
+        }
+        const fileHandle = await dir.getFileHandle(parts[parts.length - 1]);
+        const file = await fileHandle.getFile();
+        const objectUrl = URL.createObjectURL(file);
+        this._assetUrlCache.set(clean, objectUrl);
+        return objectUrl;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    /**
+     * Revoke all cached ObjectURLs to prevent memory leaks when switching notes or workspaces.
+     */
+    revokeAssetUrls() {
+      for (const url of this._assetUrlCache.values()) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (_) {}
+      }
+      this._assetUrlCache.clear();
+    }
+
+    // ------------------------------------------------------------------------
+    // Optional Sample Data Seeding for First-Run Evaluation
+    // ------------------------------------------------------------------------
+
+    async seedSampleData() {
+      if (!this.isConnected()) return;
+
+      const addDaysIso = (days) => {
+        const d = new Date();
+        d.setDate(d.getDate() + days);
+        return d.toISOString().slice(0, 10);
+      };
+
+      const sampleHosts = [
+        {
+          id: this.kernel.uid('srv'),
+          hostname: 'prod-edge-01',
+          ip: '10.0.1.10',
+          sshUser: 'root',
+          sshPort: 22,
+          osModel: 'Ubuntu 24.04 LTS',
+          environment: 'Prod',
+          expiryDate: addDaysIso(11),
+          notes: 'Primary Nginx reverse proxy — TLS wildcard cert renewal due'
+        },
+        {
+          id: this.kernel.uid('srv'),
+          hostname: 'prod-db-01',
+          ip: '10.0.1.24',
+          sshUser: 'opsadmin',
+          sshPort: 2222,
+          osModel: 'Debian 12 / NVMe RAID10',
+          environment: 'Prod',
+          expiryDate: addDaysIso(26),
+          notes: 'PostgreSQL 16 primary; hardware support contract expiring'
+        },
+        {
+          id: this.kernel.uid('srv'),
+          hostname: 'uat-k8s-node01',
+          ip: '10.0.20.15',
+          sshUser: 'ubuntu',
+          sshPort: 22,
+          osModel: 'Rocky Linux 9.4',
+          environment: 'UAT',
+          expiryDate: addDaysIso(140),
+          notes: 'UAT worker node for pre-release smoke tests'
+        },
+        {
+          id: this.kernel.uid('srv'),
+          hostname: 'infra-bastion-01',
+          ip: '172.16.0.5',
+          sshUser: 'jump',
+          sshPort: 2200,
+          osModel: 'Alpine Linux 3.20',
+          environment: 'Infra',
+          expiryDate: addDaysIso(310),
+          notes: 'WireGuard + SSH jump host'
+        }
+      ];
+
+      const sampleTasks = [
+        {
+          id: this.kernel.uid('tsk'),
+          title: 'Renew wildcard TLS cert on edge proxy',
+          description: 'Run certbot DNS-01 verification and reload nginx cleanly.',
+          status: 'todo',
+          priority: 'P1',
+          hostname: 'prod-edge-01',
+          dueDate: addDaysIso(3)
+        },
+        {
+          id: this.kernel.uid('tsk'),
+          title: 'Audit pg_hba.conf & rotate replication token',
+          description: 'Verify SCRAM-SHA-256 enforcement across all replicas.',
+          status: 'in-progress',
+          priority: 'P2',
+          hostname: 'prod-db-01',
+          dueDate: addDaysIso(5)
+        },
+        {
+          id: this.kernel.uid('tsk'),
+          title: 'Upgrade kubelet to 1.31.x on UAT cluster',
+          description: 'Drain node, patch packages, uncordon and verify pods.',
+          status: 'todo',
+          priority: 'P3',
+          hostname: 'uat-k8s-node01',
+          dueDate: addDaysIso(10)
+        },
+        {
+          id: this.kernel.uid('tsk'),
+          title: 'Enable fail2ban SSH jail on bastion',
+          description: 'Verified 5-minute ban after 4 failed attempts.',
+          status: 'done',
+          priority: 'P2',
+          hostname: 'infra-bastion-01',
+          dueDate: addDaysIso(-2)
+        }
+      ];
+
+      for (const h of sampleHosts) this._data.inventory.push(h);
+      for (const t of sampleTasks) this._data.tasks.push(t);
+
+      const sampleNote = [
+        '# Prod Edge Nginx & TLS Runbook',
+        '',
+        'Quick verification checklist before reloading `prod-edge-01`:',
+        '',
+        '- [x] Confirm backup of `/etc/nginx/sites-enabled/`',
+        '- [ ] Test configuration syntax before reload',
+        '- [ ] Verify TLS handshake & chain expiration',
+        '',
+        '```bash',
+        'ssh -p 22 root@10.0.1.10',
+        'nginx -t && systemctl reload nginx',
+        'openssl s_client -connect 10.0.1.10:443 -servername edge.internal </dev/null 2>/dev/null | openssl x509 -noout -dates',
+        '```',
+        '',
+        '> Tip: Press `Ctrl+V` inside this editor to paste a screenshot directly into `assets/` with a portable relative path.',
+        ''
+      ].join('\n');
+
+      try {
+        await this.createNote('prod-edge-tls-runbook.md', sampleNote);
+      } catch (_) {
+        // Ignore if runbook already exists
+      }
+
+      await this.flushSave('seed');
+      this.bus.emit('tasks:updated', this._data.tasks);
+      this.bus.emit('inventory:updated', this._data.inventory);
+      this.bus.emit('data:changed', { scope: 'all' });
+    }
+
+    // ------------------------------------------------------------------------
+    // IndexedDB Helper (Stores DirectoryHandle Reference Only)
+    // ------------------------------------------------------------------------
+
+    _openHandleDb() {
+      return new Promise((resolve, reject) => {
+        if (!('indexedDB' in window)) {
+          return reject(new Error('IndexedDB unavailable'));
+        }
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async _rememberHandle(handle) {
+      try {
+        const db = await this._openHandleDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(handle, IDB_KEY);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      } catch (_) {
+        // Non-fatal if browser restricts IndexedDB handle persistence
+      }
+    }
+
+    async _loadRememberedHandle() {
+      try {
+        const db = await this._openHandleDb();
+        const handle = await new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+        db.close();
+        return handle;
+      } catch (_) {
+        return null;
+      }
+    }
+  }
+
+  window.LocalStorageService = LocalStorageService;
+
+  if (window.EventBus && window.AppKernel) {
+    const storageService = new LocalStorageService(window.EventBus, window.AppKernel);
+    window.StorageService = storageService;
+    window.AppKernel.setStorageService(storageService);
+  }
+})();

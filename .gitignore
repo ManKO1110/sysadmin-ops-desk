@@ -1,0 +1,9 @@
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local test workspaces (keep personal data separate from app source)
+workspace/
+sample-workspace/
+*.log

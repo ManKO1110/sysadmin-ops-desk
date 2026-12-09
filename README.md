@@ -1,0 +1,22 @@
+# SysAdmin Ops Desk
+
+Zero-dependency, local-first, 100% portable SysAdmin personal workspace web app built strictly with native HTML5, CSS3, and Vanilla JavaScript (ES6+).
+
+## Features
+- **Zero-Backend & Zero-Build**: Runs directly via any static HTTP server (e.g., `python -m http.server 8080`) with zero external CDN dependencies.
+- **Portable File-Based Persistence (File System Access API)**: Mount any local directory to auto-initialize:
+  - `data.json`: Tasks, IT inventory, settings, and schema metadata (`rev` tracking + debounced auto-save).
+  - `notes/`: Individual Markdown (`.md`) runbooks.
+  - `assets/`: Clipboard-pasted PNG/JPEG/WebP/GIF images (`img_YYYYMMDD_HHMMSS.png`) referenced via strict POSIX relative paths (`assets/...`).
+- **Modular Micro-Kernel**: `EventBus` + `AppKernel.registerModule(...)` decouples `LocalStorageService` from UI views. Drop a new `.js` file into `js/` and register it to add tools.
+- **Modules**:
+  - `js/dashboard.js`: Task KPIs, 30-day warranty/cert expiry alerts, quick-launch SSH hosts, recent notes.
+  - `js/tasks.js`: 3-column Kanban (`Todo`, `In Progress`, `Done`) with `P1`–`P4` priorities, linked host tags, due dates, and drag-and-drop.
+  - `js/inventory.js`: Filterable IT asset table with one-click `ssh://user@ip:port` launcher, `Copy SSH` command, and CSV export.
+  - `js/notes.js`: Split-pane Markdown editor & live previewer, `Ctrl+V` clipboard image capture to `assets/`, ObjectURL lifecycle cleanup, and fenced code block copy buttons.
+
+## Quick Start
+```bash
+python -m http.server 8080
+```
+Open `http://localhost:8080` in a Chromium-based browser (Chrome, Edge, Brave) and click **Connect / Switch Workspace** to mount a local folder.

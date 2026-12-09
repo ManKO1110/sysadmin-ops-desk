@@ -1,0 +1,357 @@
+(() => {
+  'use strict';
+
+  const MODULE_ID = 'inventory';
+  const ENVIRONMENTS = ['Prod', 'UAT', 'Dev', 'Infra'];
+
+  function daysUntil(dateStr) {
+    if (!dateStr) return null;
+    const target = new Date(`${dateStr}T00:00:00`);
+    if (Number.isNaN(target.getTime())) return null;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  }
+
+  function buildSshUri(host) {
+    const user = encodeURIComponent(host.sshUser || 'root');
+    const port = Number(host.sshPort) || 22;
+    return `ssh://${user}@${host.ip}:${port}`;
+  }
+
+  function buildSshCommand(host) {
+    const user = host.sshUser || 'root';
+    const port = Number(host.sshPort) || 22;
+    return `ssh -p ${port} ${user}@${host.ip}`;
+  }
+
+  function csvEscape(val) {
+    const str = String(val ?? '');
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  window.AppKernel.registerModule({
+    id: MODULE_ID,
+    title: 'IT Inventory',
+    order: 30,
+    icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="1"/><rect x="2" y="14" width="20" height="7" rx="1"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>',
+
+    getBadge(ctx) {
+      if (!ctx.storage || !ctx.storage.isConnected()) return null;
+      const warnDays = Number(ctx.storage.getSettings().expiryWarningDays) || 30;
+      const expiringCount = ctx.storage.getInventory().filter((h) => {
+        const d = daysUntil(h.expiryDate);
+        return d !== null && d <= warnDays;
+      }).length;
+      if (expiringCount > 0) {
+        return { text: `${expiringCount} exp`, variant: 'warning' };
+      }
+      return null;
+    },
+
+    mount(container, ctx) {
+      this._container = container;
+      this._ctx = ctx;
+      this._filters = { search: '', env: 'ALL', expiringOnly: false };
+
+      ctx.bus.on('inventory:updated', () => {
+        if (ctx.kernel.activeModuleId === MODULE_ID && ctx.storage.isConnected()) {
+          this.renderTable();
+        }
+      });
+    },
+
+    onActivate(container, ctx) {
+      this._container = container;
+      this._ctx = ctx;
+      if (ctx.params) {
+        if (typeof ctx.params.search === 'string') {
+          this._filters.search = ctx.params.search;
+        }
+        if (ctx.params.expiringOnly) {
+          this._filters.expiringOnly = true;
+        }
+      }
+      this.renderShell();
+      this.renderTable();
+      if (ctx.params && ctx.params.openNewModal) {
+        this.openHostModal();
+      }
+    },
+
+    renderShell() {
+      const { kernel, storage } = this._ctx;
+      const warnDays = Number(storage.getSettings().expiryWarningDays) || 30;
+
+      this._container.innerHTML = `
+        <div class="view-header">
+          <div>
+            <h1 class="view-title">IT Asset &amp; Host Inventory</h1>
+            <p class="view-subtitle">Searchable infrastructure registry with one-click SSH launch and CSV export</p>
+          </div>
+          <div class="toolbar">
+            <input id="inv-search" class="input" style="width:220px" type="search" placeholder="Search hostname, IP, OS, notes..." value="${kernel.escapeHtml(this._filters.search)}">
+            <select id="inv-env-filter" class="select" style="width:130px">
+              <option value="ALL">All Envs</option>
+              ${ENVIRONMENTS.map((env) => `<option value="${env}" ${this._filters.env === env ? 'selected' : ''}>${env}</option>`).join('')}
+            </select>
+            <label class="btn btn-secondary btn-sm" style="gap:6px;cursor:pointer">
+              <input id="inv-expiring-toggle" type="checkbox" ${this._filters.expiringOnly ? 'checked' : ''}>
+              <span>Expiring &le;${warnDays}d</span>
+            </label>
+            <button id="inv-export-csv" class="btn btn-secondary" type="button">Export CSV</button>
+            <button id="inv-add-btn" class="btn btn-primary" type="button">+ Add Host</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Hostname</th>
+                <th>IP Address</th>
+                <th>SSH User</th>
+                <th>SSH Port</th>
+                <th>OS / Model</th>
+                <th>Environment</th>
+                <th>Expiry Date</th>
+                <th>Notes</th>
+                <th>SSH &amp; Actions</th>
+              </tr>
+            </thead>
+            <tbody id="inv-tbody"></tbody>
+          </table>
+        </div>
+      `;
+
+      const searchEl = this._container.querySelector('#inv-search');
+      const envEl = this._container.querySelector('#inv-env-filter');
+      const expEl = this._container.querySelector('#inv-expiring-toggle');
+
+      searchEl.addEventListener('input', () => {
+        this._filters.search = searchEl.value;
+        this.renderTable();
+      });
+      envEl.addEventListener('change', () => {
+        this._filters.env = envEl.value;
+        this.renderTable();
+      });
+      expEl.addEventListener('change', () => {
+        this._filters.expiringOnly = expEl.checked;
+        this.renderTable();
+      });
+
+      this._container.querySelector('#inv-export-csv').addEventListener('click', () => this.exportCsv());
+      this._container.querySelector('#inv-add-btn').addEventListener('click', () => this.openHostModal());
+    },
+
+    getFilteredHosts() {
+      const { storage } = this._ctx;
+      const warnDays = Number(storage.getSettings().expiryWarningDays) || 30;
+      const q = this._filters.search.trim().toLowerCase();
+
+      return storage.getInventory().filter((h) => {
+        if (this._filters.env !== 'ALL' && h.environment !== this._filters.env) return false;
+        if (this._filters.expiringOnly) {
+          const d = daysUntil(h.expiryDate);
+          if (d === null || d > warnDays) return false;
+        }
+        if (q) {
+          const hay = `${h.hostname} ${h.ip} ${h.sshUser} ${h.osModel} ${h.environment} ${h.notes}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    },
+
+    renderTable() {
+      const { kernel, storage } = this._ctx;
+      const tbody = this._container.querySelector('#inv-tbody');
+      if (!tbody) return;
+
+      const warnDays = Number(storage.getSettings().expiryWarningDays) || 30;
+      const rows = this.getFilteredHosts();
+
+      if (rows.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="9" class="muted" style="text-align:center;padding:28px">
+              No matching hosts found.
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      tbody.innerHTML = '';
+
+      for (const host of rows) {
+        const tr = document.createElement('tr');
+        const days = daysUntil(host.expiryDate);
+        let expiryHtml = '<span class="muted">—</span>';
+        if (host.expiryDate) {
+          let cls = 'expiry-ok';
+          let suffix = '';
+          if (days !== null) {
+            if (days < 0) {
+              cls = 'expiry-expired';
+              suffix = ` (expired ${Math.abs(days)}d)`;
+            } else if (days <= 7) {
+              cls = 'expiry-expired';
+              suffix = ` (${days}d)`;
+            } else if (days <= warnDays) {
+              cls = 'expiry-soon';
+              suffix = ` (${days}d)`;
+            }
+          }
+          expiryHtml = `<span class="mono ${cls}">${kernel.escapeHtml(host.expiryDate)}${suffix}</span>`;
+        }
+
+        const sshUri = buildSshUri(host);
+        const sshCmd = buildSshCommand(host);
+        const envCls = `env-${(host.environment || 'prod').toLowerCase()}`;
+
+        tr.innerHTML = `
+          <td class="mono" style="font-weight:600">${kernel.escapeHtml(host.hostname)}</td>
+          <td class="mono">${kernel.escapeHtml(host.ip)}</td>
+          <td class="mono">${kernel.escapeHtml(host.sshUser)}</td>
+          <td class="mono">${kernel.escapeHtml(host.sshPort)}</td>
+          <td>${kernel.escapeHtml(host.osModel || '—')}</td>
+          <td><span class="tag ${envCls}">${kernel.escapeHtml(host.environment)}</span></td>
+          <td>${expiryHtml}</td>
+          <td style="max-width:240px;white-space:normal">${kernel.escapeHtml(host.notes || '')}</td>
+          <td>
+            <div class="ssh-actions">
+              <a class="btn btn-primary btn-xs" href="${kernel.escapeHtml(sshUri)}" title="${kernel.escapeHtml(sshUri)}">SSH</a>
+              <button class="btn btn-xs" type="button" data-copy-ssh title="${kernel.escapeHtml(sshCmd)}">Copy SSH</button>
+              <button class="btn btn-xs" type="button" data-edit>Edit</button>
+              <button class="btn btn-xs btn-danger" type="button" data-delete>&times;</button>
+            </div>
+          </td>
+        `;
+
+        tr.querySelector('[data-copy-ssh]').addEventListener('click', () => {
+          kernel.copyText(sshCmd, `Copied: ${sshCmd}`);
+        });
+        tr.querySelector('[data-edit]').addEventListener('click', () => {
+          this.openHostModal(host);
+        });
+        tr.querySelector('[data-delete]').addEventListener('click', () => {
+          if (confirm(`Delete host "${host.hostname}" (${host.ip})?`)) {
+            storage.deleteHost(host.id);
+            kernel.toast('Host removed from inventory', 'info');
+          }
+        });
+
+        tbody.appendChild(tr);
+      }
+    },
+
+    exportCsv() {
+      const { kernel } = this._ctx;
+      const rows = this.getFilteredHosts();
+      const headers = ['Hostname', 'IP Address', 'SSH User', 'SSH Port', 'OS/Model', 'Environment', 'Expiry Date', 'Notes'];
+      const lines = [
+        headers.map(csvEscape).join(','),
+        ...rows.map((h) => [
+          h.hostname,
+          h.ip,
+          h.sshUser,
+          h.sshPort,
+          h.osModel,
+          h.environment,
+          h.expiryDate,
+          h.notes
+        ].map(csvEscape).join(','))
+      ];
+
+      const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      a.href = url;
+      a.download = `inventory_${stamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      kernel.toast(`Exported ${rows.length} host(s) to CSV`, 'success');
+    },
+
+    openHostModal(existingHost = null) {
+      const { kernel, storage } = this._ctx;
+      const defaults = storage.getSettings();
+      const isEdit = Boolean(existingHost);
+
+      const form = document.createElement('form');
+      form.innerHTML = `
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="host-f-name">Hostname *</label>
+            <input id="host-f-name" class="input mono" type="text" required value="${kernel.escapeHtml(existingHost?.hostname || '')}" placeholder="prod-edge-01">
+          </div>
+          <div class="form-field">
+            <label for="host-f-ip">IP Address / FQDN *</label>
+            <input id="host-f-ip" class="input mono" type="text" required value="${kernel.escapeHtml(existingHost?.ip || '')}" placeholder="10.0.1.10">
+          </div>
+          <div class="form-field">
+            <label for="host-f-user">SSH User *</label>
+            <input id="host-f-user" class="input mono" type="text" required value="${kernel.escapeHtml(existingHost?.sshUser || defaults.defaultSshUser || 'root')}">
+          </div>
+          <div class="form-field">
+            <label for="host-f-port">SSH Port *</label>
+            <input id="host-f-port" class="input mono" type="number" min="1" max="65535" required value="${kernel.escapeHtml(existingHost?.sshPort || defaults.defaultSshPort || 22)}">
+          </div>
+          <div class="form-field">
+            <label for="host-f-os">OS / Model</label>
+            <input id="host-f-os" class="input" type="text" value="${kernel.escapeHtml(existingHost?.osModel || '')}" placeholder="Ubuntu 24.04 LTS / Dell R650">
+          </div>
+          <div class="form-field">
+            <label for="host-f-env">Environment</label>
+            <select id="host-f-env" class="select">
+              ${ENVIRONMENTS.map((env) => `<option value="${env}" ${(existingHost?.environment || 'Prod') === env ? 'selected' : ''}>${env}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="host-f-expiry">Warranty / Cert Expiry Date</label>
+            <input id="host-f-expiry" class="input mono" type="date" value="${kernel.escapeHtml(existingHost?.expiryDate || '')}">
+          </div>
+          <div class="form-field full">
+            <label for="host-f-notes">Notes</label>
+            <textarea id="host-f-notes" class="textarea" rows="2" placeholder="Role, rack location, hardware contract, TLS cert notes...">${kernel.escapeHtml(existingHost?.notes || '')}</textarea>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" id="host-f-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? 'Save Host' : 'Add Host'}</button>
+        </div>
+      `;
+
+      form.querySelector('#host-f-cancel').addEventListener('click', () => kernel.closeModal());
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const hostname = form.querySelector('#host-f-name').value.trim();
+        const ip = form.querySelector('#host-f-ip').value.trim();
+        if (!hostname || !ip) return;
+
+        storage.saveHost({
+          ...(existingHost || {}),
+          hostname,
+          ip,
+          sshUser: form.querySelector('#host-f-user').value.trim() || 'root',
+          sshPort: Number(form.querySelector('#host-f-port').value) || 22,
+          osModel: form.querySelector('#host-f-os').value.trim(),
+          environment: form.querySelector('#host-f-env').value,
+          expiryDate: form.querySelector('#host-f-expiry').value,
+          notes: form.querySelector('#host-f-notes').value.trim()
+        });
+        kernel.closeModal();
+        kernel.toast(isEdit ? 'Host updated' : 'Host added', 'success');
+      });
+
+      kernel.openModal(isEdit ? `Edit Host: ${existingHost.hostname}` : 'Add IT Asset / Host', form);
+    }
+  });
+})();

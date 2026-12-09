@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SysAdmin Ops Desk — Local-First Workspace</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Top Persistent Workspace Status Bar -->
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <button id="sidebar-toggle-btn" class="icon-btn mobile-only" type="button" aria-label="Toggle navigation">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="brand">
+          <span class="brand-glyph" aria-hidden="true">&gt;_</span>
+          <span class="brand-name">SysAdmin Ops Desk</span>
+          <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.0</span>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <div id="workspace-status-pill" class="status-pill status-disconnected" title="Current mounted local folder">
+          <span class="status-dot"></span>
+          <span id="workspace-folder-name">No Workspace Connected</span>
+        </div>
+        <div id="save-status-pill" class="save-pill" title="data.json sync state">
+          <span id="save-status-icon" class="save-dot"></span>
+          <span id="save-status-text">Standby</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="reconnect-workspace-btn" class="btn btn-secondary hidden" type="button" title="Re-authorize previously mounted workspace folder">
+          Reconnect
+        </button>
+        <button id="connect-workspace-btn" class="btn btn-primary" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>Connect / Switch Workspace</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace Layout -->
+    <div class="workspace-body">
+      <!-- Sidebar Navigation -->
+      <aside id="sidebar" class="sidebar" role="navigation" aria-label="Workspace modules">
+        <div class="sidebar-section-label">MODULES</div>
+        <nav id="sidebar-nav" class="sidebar-nav"></nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-meta-row">
+            <span>Storage</span>
+            <span class="mono" id="sidebar-storage-mode">FS Access API</span>
+          </div>
+          <div class="sidebar-meta-row">
+            <span>Revision</span>
+            <span class="mono" id="sidebar-revision">—</span>
+          </div>
+          <div class="sidebar-meta-row">
+            <span>Mode</span>
+            <span class="badge-offline">100% Offline</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Module View Container -->
+      <main id="main-content" class="main-content" role="main">
+        <!-- Empty / Disconnected Onboarding State -->
+        <section id="workspace-onboarding" class="onboarding-panel">
+          <div class="onboarding-card">
+            <div class="onboarding-badge">LOCAL-FIRST • ZERO-DEPENDENCY • PORTABLE</div>
+            <h1>Mount Your Portable SysAdmin Workspace</h1>
+            <p class="onboarding-desc">
+              Select any local directory on this machine. Ops Desk will automatically initialize
+              <code>data.json</code>, <code>notes/</code>, and <code>assets/</code> inside that folder with
+              strict POSIX relative paths so you can sync or copy it across Windows, macOS, and Linux with zero broken links.
+            </p>
+
+            <div id="fs-api-warning" class="alert alert-danger hidden">
+              <strong>File System Access API Unavailable:</strong>
+              Your current browser or context does not support <code>window.showDirectoryPicker</code>.
+              Please open this app via <code>http://localhost:8080</code> (or HTTPS) in a Chromium-based browser (Chrome, Edge, Brave).
+            </div>
+
+            <div class="onboarding-actions">
+              <button id="onboarding-connect-btn" class="btn btn-primary btn-lg" type="button">
+                Select Workspace Folder
+              </button>
+              <button id="onboarding-reconnect-btn" class="btn btn-secondary btn-lg hidden" type="button">
+                Reconnect Last Folder
+              </button>
+            </div>
+
+            <div class="structure-preview">
+              <div class="structure-title">Initialized Folder Layout</div>
+              <pre class="mono">my-ops-workspace/
+├── data.json        # Tasks, Inventory, Settings &amp; Schema Meta
+├── notes/           # Portable Markdown (.md) runbooks
+└── assets/          # Clipboard images (img_YYYYMMDD_HHMMSS.png)</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- Dynamic Active Module Mount Point -->
+        <div id="module-mount" class="module-mount hidden"></div>
+      </main>
+    </div>
+
+    <!-- Global Toast Notification Container -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Reusable Modal Container -->
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div id="modal-dialog" class="modal-dialog">
+        <div class="modal-header">
+          <h2 id="modal-title" class="modal-title">Modal</h2>
+          <button id="modal-close-btn" class="icon-btn" type="button" aria-label="Close modal">&times;</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Micro-Kernel Bootstrapper: EventBus + AppKernel -->
+  <script>
+    (() => {
+      'use strict';
+
+      const APP_VERSION = '1.0.0';
+
+      /**
+       * Lightweight decoupled EventBus for inter-module communication.
+       */
+      class EventBus {
+        constructor() {
+          this._listeners = new Map();
+        }
+
+        on(event, handler) {
+          if (typeof handler !== 'function') {
+            throw new TypeError('Event handler must be a function');
+          }
+          if (!this._listeners.has(event)) {
+            this._listeners.set(event, new Set());
+          }
+          this._listeners.get(event).add(handler);
+          return () => this.off(event, handler);
+        }
+
+        once(event, handler) {
+          const unsubscribe = this.on(event, (payload) => {
+            unsubscribe();
+            handler(payload);
+          });
+          return unsubscribe;
+        }
+
+        off(event, handler) {
+          const handlers = this._listeners.get(event);
+          if (handlers) {
+            handlers.delete(handler);
+            if (handlers.size === 0) {
+              this._listeners.delete(event);
+            }
+          }
+        }
+
+        emit(event, payload) {
+          const handlers = this._listeners.get(event);
+          if (!handlers) return;
+          for (const handler of Array.from(handlers)) {
+            try {
+              handler(payload);
+            } catch (err) {
+              console.error(`[EventBus] Error in listener for "${event}":`, err);
+            }
+          }
+        }
+      }
+
+      /**
+       * Modular Micro-Kernel managing module registration, lifecycle, navigation, and shared UI utilities.
+       */
+      class AppKernel {
+        constructor(bus) {
+          this.version = APP_VERSION;
+          this.bus = bus;
+          this.storage = null;
+          this.modules = new Map();
+          this.activeModuleId = null;
+          this._mountedModules = new Set();
+          this._pendingRoute = null;
+        }
+
+        setStorageService(storageService) {
+          this.storage = storageService;
+        }
+
+        /**
+         * Register a pluggable SysAdmin tool module.
+         * @param {Object} moduleDef
+         * @param {string} moduleDef.id
+         * @param {string} moduleDef.title
+         * @param {string} [moduleDef.icon]
+         * @param {number} [moduleDef.order]
+         * @param {Function} moduleDef.mount
+         * @param {Function} [moduleDef.onActivate]
+         * @param {Function} [moduleDef.onDeactivate]
+         * @param {Function} [moduleDef.getBadge]
+         */
+        registerModule(moduleDef) {
+          if (!moduleDef || !moduleDef.id || typeof moduleDef.mount !== 'function') {
+            throw new Error('Module definition requires "id" and "mount(container, context)"');
+          }
+          const normalized = {
+            order: 100,
+            icon: '',
+            ...moduleDef
+          };
+          this.modules.set(normalized.id, normalized);
+          this._renderSidebar();
+          this.bus.emit('kernel:module-registered', normalized);
+        }
+
+        getModules() {
+          return Array.from(this.modules.values()).sort((a, b) => a.order - b.order);
+        }
+
+        getContext() {
+          return {
+            kernel: this,
+            bus: this.bus,
+            storage: this.storage
+          };
+        }
+
+        navigate(moduleId, params = {}) {
+          if (!this.modules.has(moduleId)) {
+            const first = this.getModules()[0];
+            if (!first) return;
+            moduleId = first.id;
+          }
+
+          if (!this.storage || !this.storage.isConnected()) {
+            this._pendingRoute = { moduleId, params };
+            this._updateSidebarActive(moduleId);
+            return;
+          }
+
+          const mountRoot = document.getElementById('module-mount');
+          const onboarding = document.getElementById('workspace-onboarding');
+          onboarding.classList.add('hidden');
+          mountRoot.classList.remove('hidden');
+
+          // Deactivate previous module
+          if (this.activeModuleId && this.activeModuleId !== moduleId) {
+            const prevMod = this.modules.get(this.activeModuleId);
+            const prevEl = document.getElementById(`view-${this.activeModuleId}`);
+            if (prevEl) prevEl.classList.add('hidden');
+            if (prevMod && typeof prevMod.onDeactivate === 'function') {
+              try {
+                prevMod.onDeactivate(prevEl, this.getContext());
+              } catch (err) {
+                console.error(`[AppKernel] Error deactivating "${this.activeModuleId}":`, err);
+              }
+            }
+          }
+
+          const targetMod = this.modules.get(moduleId);
+          let viewEl = document.getElementById(`view-${moduleId}`);
+          if (!viewEl) {
+            viewEl = document.createElement('section');
+            viewEl.id = `view-${moduleId}`;
+            viewEl.className = 'module-view';
+            mountRoot.appendChild(viewEl);
+          }
+          viewEl.classList.remove('hidden');
+
+          this.activeModuleId = moduleId;
+          this._updateSidebarActive(moduleId);
+          if (window.location.hash !== `#${moduleId}`) {
+            history.replaceState(null, '', `#${moduleId}`);
+          }
+
+          const ctx = { ...this.getContext(), params };
+          if (!this._mountedModules.has(moduleId)) {
+            this._mountedModules.add(moduleId);
+            targetMod.mount(viewEl, ctx);
+          }
+          if (typeof targetMod.onActivate === 'function') {
+            targetMod.onActivate(viewEl, ctx);
+          }
+
+          // Close mobile sidebar after navigation
+          document.getElementById('sidebar').classList.remove('open');
+          this.bus.emit('kernel:navigated', { moduleId, params });
+        }
+
+        refreshBadges() {
+          for (const mod of this.getModules()) {
+            const badgeEl = document.querySelector(`[data-nav-badge="${mod.id}"]`);
+            if (!badgeEl || typeof mod.getBadge !== 'function') continue;
+            const badge = mod.getBadge(this.getContext());
+            if (badge && badge.text) {
+              badgeEl.textContent = badge.text;
+              badgeEl.className = `nav-badge ${badge.variant || ''}`.trim();
+              badgeEl.classList.remove('hidden');
+            } else {
+              badgeEl.classList.add('hidden');
+            }
+          }
+        }
+
+        resetViews() {
+          for (const id of this._mountedModules) {
+            const mod = this.modules.get(id);
+            const el = document.getElementById(`view-${id}`);
+            if (mod && typeof mod.onDeactivate === 'function' && el) {
+              try { mod.onDeactivate(el, this.getContext()); } catch (_) {}
+            }
+          }
+          const mountRoot = document.getElementById('module-mount');
+          mountRoot.innerHTML = '';
+          this._mountedModules.clear();
+          this.activeModuleId = null;
+        }
+
+        _renderSidebar() {
+          const nav = document.getElementById('sidebar-nav');
+          if (!nav) return;
+          nav.innerHTML = '';
+          for (const mod of this.getModules()) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'nav-item';
+            btn.dataset.moduleId = mod.id;
+            if (mod.id === this.activeModuleId) {
+              btn.classList.add('active');
+            }
+            btn.innerHTML = `
+              <span class="nav-icon" aria-hidden="true">${mod.icon || ''}</span>
+              <span class="nav-label">${this.escapeHtml(mod.title)}</span>
+              <span class="nav-badge hidden" data-nav-badge="${this.escapeHtml(mod.id)}"></span>
+            `;
+            btn.addEventListener('click', () => this.navigate(mod.id));
+            nav.appendChild(btn);
+          }
+        }
+
+        _updateSidebarActive(moduleId) {
+          const items = document.querySelectorAll('#sidebar-nav .nav-item');
+          items.forEach((el) => {
+            el.classList.toggle('active', el.dataset.moduleId === moduleId);
+          });
+        }
+
+        toast(message, type = 'info', durationMs = 3000) {
+          const container = document.getElementById('toast-container');
+          if (!container) return;
+          const toast = document.createElement('div');
+          toast.className = `toast toast-${type}`;
+          toast.textContent = message;
+          container.appendChild(toast);
+          requestAnimationFrame(() => toast.classList.add('show'));
+          setTimeout(() => {
+            toast.classList.remove('show');
+            setTimeout(() => toast.remove(), 220);
+          }, durationMs);
+        }
+
+        openModal(title, contentElOrHtml) {
+          const backdrop = document.getElementById('modal-backdrop');
+          const titleEl = document.getElementById('modal-title');
+          const bodyEl = document.getElementById('modal-body');
+          titleEl.textContent = title;
+          bodyEl.innerHTML = '';
+          if (typeof contentElOrHtml === 'string') {
+            bodyEl.innerHTML = contentElOrHtml;
+          } else if (contentElOrHtml instanceof Node) {
+            bodyEl.appendChild(contentElOrHtml);
+          }
+          backdrop.classList.remove('hidden');
+          const firstInput = bodyEl.querySelector('input, textarea, select');
+          if (firstInput) firstInput.focus();
+        }
+
+        closeModal() {
+          const backdrop = document.getElementById('modal-backdrop');
+          const bodyEl = document.getElementById('modal-body');
+          backdrop.classList.add('hidden');
+          bodyEl.innerHTML = '';
+        }
+
+        async copyText(text, label = 'Copied to clipboard') {
+          try {
+            await navigator.clipboard.writeText(text);
+            this.toast(label, 'success', 2200);
+            return true;
+          } catch (err) {
+            // Fallback for constrained contexts
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            if (ok) {
+              this.toast(label, 'success', 2200);
+              return true;
+            }
+            this.toast('Failed to copy to clipboard', 'error');
+            return false;
+          }
+        }
+
+        escapeHtml(str) {
+          return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+        }
+
+        uid(prefix = 'id') {
+          if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+            return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
+          }
+          return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        }
+      }
+
+      const bus = new EventBus();
+      const kernel = new AppKernel(bus);
+
+      window.EventBus = bus;
+      window.AppKernel = kernel;
+
+      // Wire shell interactions after DOM is ready
+      document.addEventListener('DOMContentLoaded', async () => {
+        const connectBtn = document.getElementById('connect-workspace-btn');
+        const onboardingConnectBtn = document.getElementById('onboarding-connect-btn');
+        const reconnectBtn = document.getElementById('reconnect-workspace-btn');
+        const onboardingReconnectBtn = document.getElementById('onboarding-reconnect-btn');
+        const sidebarToggle = document.getElementById('sidebar-toggle-btn');
+        const sidebar = document.getElementById('sidebar');
+        const modalCloseBtn = document.getElementById('modal-close-btn');
+        const modalBackdrop = document.getElementById('modal-backdrop');
+        const statusPill = document.getElementById('workspace-status-pill');
+        const folderNameEl = document.getElementById('workspace-folder-name');
+        const saveStatusPill = document.getElementById('save-status-pill');
+        const saveStatusText = document.getElementById('save-status-text');
+        const revisionEl = document.getElementById('sidebar-revision');
+        const fsWarning = document.getElementById('fs-api-warning');
+
+        if (!('showDirectoryPicker' in window)) {
+          fsWarning.classList.remove('hidden');
+        }
+
+        sidebarToggle.addEventListener('click', () => {
+          sidebar.classList.toggle('open');
+        });
+
+        modalCloseBtn.addEventListener('click', () => kernel.closeModal());
+        modalBackdrop.addEventListener('click', (e) => {
+          if (e.target === modalBackdrop) kernel.closeModal();
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && !modalBackdrop.classList.contains('hidden')) {
+            kernel.closeModal();
+          }
+        });
+
+        const handleConnect = async () => {
+          if (!kernel.storage) return;
+          try {
+            await kernel.storage.connectWorkspace();
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            kernel.toast(err.message || 'Failed to connect workspace', 'error', 4500);
+          }
+        };
+
+        const handleReconnect = async () => {
+          if (!kernel.storage) return;
+          try {
+            await kernel.storage.reconnectLastWorkspace();
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            kernel.toast(err.message || 'Could not reconnect workspace', 'error', 4000);
+          }
+        };
+
+        connectBtn.addEventListener('click', handleConnect);
+        onboardingConnectBtn.addEventListener('click', handleConnect);
+        reconnectBtn.addEventListener('click', handleReconnect);
+        onboardingReconnectBtn.addEventListener('click', handleReconnect);
+
+        // Status bar event bindings
+        bus.on('workspace:connected', ({ name, data }) => {
+          statusPill.classList.remove('status-disconnected');
+          statusPill.classList.add('status-connected');
+          folderNameEl.textContent = name;
+          reconnectBtn.classList.add('hidden');
+          onboardingReconnectBtn.classList.add('hidden');
+          saveStatusText.textContent = 'Synced';
+          saveStatusPill.className = 'save-pill state-saved';
+          revisionEl.textContent = data?.meta?.revision ? `#${data.meta.revision}` : '#1';
+
+          kernel.resetViews();
+          const hashTarget = window.location.hash.replace('#', '');
+          const initialRoute = (kernel._pendingRoute && kernel._pendingRoute.moduleId)
+            || (kernel.modules.has(hashTarget) ? hashTarget : null)
+            || (kernel.getModules()[0]?.id);
+          const params = kernel._pendingRoute?.params || {};
+          kernel._pendingRoute = null;
+          if (initialRoute) {
+            kernel.navigate(initialRoute, params);
+          }
+          kernel.refreshBadges();
+        });
+
+        bus.on('storage:saving', () => {
+          saveStatusPill.className = 'save-pill state-saving';
+          saveStatusText.textContent = 'Saving...';
+        });
+
+        bus.on('storage:saved', ({ timestamp, meta }) => {
+          saveStatusPill.className = 'save-pill state-saved';
+          const timeStr = new Date(timestamp).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          });
+          saveStatusText.textContent = `Saved ${timeStr}`;
+          if (meta?.revision) {
+            revisionEl.textContent = `#${meta.revision}`;
+          }
+          kernel.refreshBadges();
+        });
+
+        bus.on('storage:error', ({ error }) => {
+          saveStatusPill.className = 'save-pill state-error';
+          saveStatusText.textContent = 'Save Error';
+          kernel.toast(`Storage error: ${error?.message || error}`, 'error', 4500);
+        });
+
+        bus.on('data:changed', () => {
+          kernel.refreshBadges();
+        });
+
+        // Check for a remembered workspace handle from previous session on this browser
+        if (kernel.storage && typeof kernel.storage.getRememberedWorkspaceName === 'function') {
+          try {
+            const rememberedName = await kernel.storage.getRememberedWorkspaceName();
+            if (rememberedName) {
+              reconnectBtn.textContent = `Reconnect "${rememberedName}"`;
+              reconnectBtn.classList.remove('hidden');
+              onboardingReconnectBtn.textContent = `Reconnect "${rememberedName}"`;
+              onboardingReconnectBtn.classList.remove('hidden');
+            }
+          } catch (_) {
+            // IndexedDB unavailable or empty; safe to ignore
+          }
+        }
+      });
+    })();
+  </script>
+
+  <!-- Core Storage & Pluggable Modules -->
+  <script defer src="js/storage.js"></script>
+  <script defer src="js/dashboard.js"></script>
+  <script defer src="js/tasks.js"></script>
+  <script defer src="js/inventory.js"></script>
+  <script defer src="js/notes.js"></script>
+</body>
+</html>
