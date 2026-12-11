@@ -4,6 +4,7 @@ Zero-dependency, local-first, 100% portable SysAdmin personal workspace web app 
 
 ## Features
 - **Zero-Backend & Zero-Build**: Runs directly via any static HTTP server (e.g., `python -m http.server 8080`) with zero external CDN dependencies.
+- **Liquid Glass Material UI (Dark & Light)**: Native CSS3 translucent surfaces, specular rim highlights, and bounded `backdrop-filter` chrome with automatic `prefers-reduced-transparency` and `prefers-reduced-motion` accessibility fallbacks.
 - **Portable File-Based Persistence (File System Access API)**: Mount any local directory to auto-initialize:
   - `data.json`: Tasks, IT inventory, settings, and schema metadata (`rev` tracking + debounced auto-save).
   - `notes/`: Individual Markdown (`.md`) runbooks.
