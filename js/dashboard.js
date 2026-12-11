@@ -2,6 +2,12 @@
   'use strict';
 
   const MODULE_ID = 'dashboard';
+  const KNOWN_ENV_CLASSES = new Set(['prod', 'uat', 'dev', 'infra']);
+
+  function envClass(envName) {
+    const key = String(envName || '').trim().toLowerCase();
+    return KNOWN_ENV_CLASSES.has(key) ? `env-${key}` : 'env-custom';
+  }
 
   function daysUntil(dateStr) {
     if (!dateStr) return null;
@@ -78,6 +84,10 @@
         return acc;
       }, {});
 
+      const envSummary = storage.getEnvironments()
+        .map((env) => `${kernel.escapeHtml(env)} ${envCounts[env] || 0}`)
+        .join(' &bull; ');
+
       const quickHosts = [...inventory]
         .sort((a, b) => {
           const rank = { Prod: 0, Infra: 1, UAT: 2, Dev: 3 };
@@ -134,7 +144,7 @@
           <div class="kpi-card" data-nav="inventory" data-expiring="1">
             <div class="kpi-label">Inventory &amp; Expiring (&le;${warningDays}d)</div>
             <div class="kpi-value" style="color: ${expiringHosts.length > 0 ? 'var(--accent-amber)' : 'var(--text-primary)'}">${inventory.length} <span style="font-size:14px;font-weight:500;color:var(--accent-amber)">(${expiringHosts.length} alert${expiringHosts.length === 1 ? '' : 's'})</span></div>
-            <div class="kpi-sub">Prod ${envCounts.Prod || 0} &bull; UAT ${envCounts.UAT || 0} &bull; Dev ${envCounts.Dev || 0} &bull; Infra ${envCounts.Infra || 0}</div>
+            <div class="kpi-sub">${envSummary}</div>
           </div>
         </div>
 
@@ -161,7 +171,7 @@
                     <div class="dash-row-main">
                       <div class="dash-row-title">
                         <span class="mono">${kernel.escapeHtml(host.hostname)}</span>
-                        <span class="tag env-${(host.environment || 'prod').toLowerCase()}">${kernel.escapeHtml(host.environment)}</span>
+                        <span class="tag ${envClass(host.environment)}">${kernel.escapeHtml(host.environment)}</span>
                       </div>
                       <div class="dash-row-meta">${kernel.escapeHtml(host.ip)} &bull; ${kernel.escapeHtml(host.expiryDate)} &bull; ${kernel.escapeHtml(host.notes || host.osModel || '')}</div>
                     </div>
@@ -187,7 +197,7 @@
                   <div class="dash-row-main">
                     <div class="dash-row-title">
                       <span class="mono">${kernel.escapeHtml(host.hostname)}</span>
-                      <span class="tag env-${(host.environment || 'prod').toLowerCase()}">${kernel.escapeHtml(host.environment)}</span>
+                      <span class="tag ${envClass(host.environment)}">${kernel.escapeHtml(host.environment)}</span>
                     </div>
                     <div class="dash-row-meta">${kernel.escapeHtml(buildSshCommand(host))}</div>
                   </div>

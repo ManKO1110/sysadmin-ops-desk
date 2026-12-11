@@ -2,7 +2,7 @@
   'use strict';
 
   const MODULE_ID = 'inventory';
-  const ENVIRONMENTS = ['Prod', 'UAT', 'Dev', 'Infra'];
+  const KNOWN_ENV_CLASSES = new Set(['prod', 'uat', 'dev', 'infra']);
 
   function daysUntil(dateStr) {
     if (!dateStr) return null;
@@ -23,6 +23,11 @@
     const user = host.sshUser || 'root';
     const port = Number(host.sshPort) || 22;
     return `ssh -p ${port} ${user}@${host.ip}`;
+  }
+
+  function envClass(envName) {
+    const key = String(envName || '').trim().toLowerCase();
+    return KNOWN_ENV_CLASSES.has(key) ? `env-${key}` : 'env-custom';
   }
 
   function csvEscape(val) {
@@ -59,6 +64,7 @@
 
       ctx.bus.on('inventory:updated', () => {
         if (ctx.kernel.activeModuleId === MODULE_ID && ctx.storage.isConnected()) {
+          this.refreshEnvFilterOptions();
           this.renderTable();
         }
       });
@@ -85,19 +91,21 @@
     renderShell() {
       const { kernel, storage } = this._ctx;
       const warnDays = Number(storage.getSettings().expiryWarningDays) || 30;
+      const environments = storage.getEnvironments();
 
       this._container.innerHTML = `
         <div class="view-header">
           <div>
             <h1 class="view-title">IT Asset &amp; Host Inventory</h1>
-            <p class="view-subtitle">Searchable infrastructure registry with one-click SSH launch and CSV export</p>
+            <p class="view-subtitle">Searchable infrastructure registry with custom environments, tags, SSH launch, and CSV export</p>
           </div>
           <div class="toolbar">
-            <input id="inv-search" class="input" style="width:220px" type="search" placeholder="Search hostname, IP, OS, notes..." value="${kernel.escapeHtml(this._filters.search)}">
-            <select id="inv-env-filter" class="select" style="width:130px">
+            <input id="inv-search" class="input" style="width:230px" type="search" placeholder="Search host, IP, OS, #tag..." value="${kernel.escapeHtml(this._filters.search)}">
+            <select id="inv-env-filter" class="select" style="width:135px">
               <option value="ALL">All Envs</option>
-              ${ENVIRONMENTS.map((env) => `<option value="${env}" ${this._filters.env === env ? 'selected' : ''}>${env}</option>`).join('')}
+              ${environments.map((env) => `<option value="${kernel.escapeHtml(env)}" ${this._filters.env === env ? 'selected' : ''}>${kernel.escapeHtml(env)}</option>`).join('')}
             </select>
+            <button id="inv-add-env-btn" class="btn btn-secondary btn-sm" type="button" title="Add custom Environment">+ Env</button>
             <label class="btn btn-secondary btn-sm" style="gap:6px;cursor:pointer">
               <input id="inv-expiring-toggle" type="checkbox" ${this._filters.expiringOnly ? 'checked' : ''}>
               <span>Expiring &le;${warnDays}d</span>
@@ -116,8 +124,8 @@
                 <th>SSH Port</th>
                 <th>OS / Model</th>
                 <th>Environment</th>
+                <th>Tags</th>
                 <th>Expiry Date</th>
-                <th>Notes</th>
                 <th>SSH &amp; Actions</th>
               </tr>
             </thead>
@@ -143,14 +151,24 @@
         this.renderTable();
       });
 
+      this._container.querySelector('#inv-add-env-btn').addEventListener('click', () => this.openAddEnvModal());
       this._container.querySelector('#inv-export-csv').addEventListener('click', () => this.exportCsv());
       this._container.querySelector('#inv-add-btn').addEventListener('click', () => this.openHostModal());
+    },
+
+    refreshEnvFilterOptions() {
+      const envEl = this._container?.querySelector('#inv-env-filter');
+      if (!envEl) return;
+      const { kernel, storage } = this._ctx;
+      const environments = storage.getEnvironments();
+      envEl.innerHTML = `<option value="ALL">All Envs</option>` +
+        environments.map((env) => `<option value="${kernel.escapeHtml(env)}" ${this._filters.env === env ? 'selected' : ''}>${kernel.escapeHtml(env)}</option>`).join('');
     },
 
     getFilteredHosts() {
       const { storage } = this._ctx;
       const warnDays = Number(storage.getSettings().expiryWarningDays) || 30;
-      const q = this._filters.search.trim().toLowerCase();
+      const q = this._filters.search.trim().toLowerCase().replace(/^#/, '');
 
       return storage.getInventory().filter((h) => {
         if (this._filters.env !== 'ALL' && h.environment !== this._filters.env) return false;
@@ -159,7 +177,8 @@
           if (d === null || d > warnDays) return false;
         }
         if (q) {
-          const hay = `${h.hostname} ${h.ip} ${h.sshUser} ${h.osModel} ${h.environment} ${h.notes}`.toLowerCase();
+          const tagsStr = Array.isArray(h.tags) ? h.tags.join(' ') : '';
+          const hay = `${h.hostname} ${h.ip} ${h.sshUser} ${h.osModel} ${h.environment} ${tagsStr} ${h.notes}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -211,17 +230,21 @@
 
         const sshUri = buildSshUri(host);
         const sshCmd = buildSshCommand(host);
-        const envCls = `env-${(host.environment || 'prod').toLowerCase()}`;
+        const eCls = envClass(host.environment);
+        const tags = Array.isArray(host.tags) ? host.tags : [];
+        const tagsHtml = tags.length > 0
+          ? `<div class="host-tags-wrap">${tags.map((t) => `<button type="button" class="tag tag-chip" data-filter-tag="${kernel.escapeHtml(t)}" title="Filter by tag #${kernel.escapeHtml(t)}">#${kernel.escapeHtml(t)}</button>`).join('')}</div>`
+          : '<span class="muted">—</span>';
 
         tr.innerHTML = `
-          <td class="mono" style="font-weight:600">${kernel.escapeHtml(host.hostname)}</td>
+          <td class="mono" style="font-weight:600" title="${kernel.escapeHtml(host.notes || '')}">${kernel.escapeHtml(host.hostname)}</td>
           <td class="mono">${kernel.escapeHtml(host.ip)}</td>
           <td class="mono">${kernel.escapeHtml(host.sshUser)}</td>
           <td class="mono">${kernel.escapeHtml(host.sshPort)}</td>
           <td>${kernel.escapeHtml(host.osModel || '—')}</td>
-          <td><span class="tag ${envCls}">${kernel.escapeHtml(host.environment)}</span></td>
+          <td><span class="tag ${eCls}">${kernel.escapeHtml(host.environment)}</span></td>
+          <td>${tagsHtml}</td>
           <td>${expiryHtml}</td>
-          <td style="max-width:240px;white-space:normal">${kernel.escapeHtml(host.notes || '')}</td>
           <td>
             <div class="ssh-actions">
               <a class="btn btn-primary btn-xs" href="${kernel.escapeHtml(sshUri)}" title="${kernel.escapeHtml(sshUri)}">SSH</a>
@@ -231,6 +254,16 @@
             </div>
           </td>
         `;
+
+        tr.querySelectorAll('[data-filter-tag]').forEach((tagBtn) => {
+          tagBtn.addEventListener('click', () => {
+            const val = tagBtn.dataset.filterTag;
+            this._filters.search = val;
+            const searchEl = this._container.querySelector('#inv-search');
+            if (searchEl) searchEl.value = val;
+            this.renderTable();
+          });
+        });
 
         tr.querySelector('[data-copy-ssh]').addEventListener('click', () => {
           kernel.copyText(sshCmd, `Copied: ${sshCmd}`);
@@ -252,7 +285,7 @@
     exportCsv() {
       const { kernel } = this._ctx;
       const rows = this.getFilteredHosts();
-      const headers = ['Hostname', 'IP Address', 'SSH User', 'SSH Port', 'OS/Model', 'Environment', 'Expiry Date', 'Notes'];
+      const headers = ['Hostname', 'IP Address', 'SSH User', 'SSH Port', 'OS/Model', 'Environment', 'Tags', 'Expiry Date', 'Notes'];
       const lines = [
         headers.map(csvEscape).join(','),
         ...rows.map((h) => [
@@ -262,6 +295,7 @@
           h.sshPort,
           h.osModel,
           h.environment,
+          Array.isArray(h.tags) ? h.tags.join('; ') : '',
           h.expiryDate,
           h.notes
         ].map(csvEscape).join(','))
@@ -280,10 +314,43 @@
       kernel.toast(`Exported ${rows.length} host(s) to CSV`, 'success');
     },
 
+    openAddEnvModal(onCreated = null) {
+      const { kernel, storage } = this._ctx;
+      const form = document.createElement('form');
+      form.innerHTML = `
+        <div class="form-field">
+          <label for="env-new-name">Environment Name *</label>
+          <input id="env-new-name" class="input" type="text" required placeholder="e.g., Staging, DR, DMZ, Lab">
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" id="env-new-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">Add Environment</button>
+        </div>
+      `;
+      form.querySelector('#env-new-cancel').addEventListener('click', () => kernel.closeModal());
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const raw = form.querySelector('#env-new-name').value.trim();
+        if (!raw) return;
+        try {
+          const added = storage.addEnvironment(raw);
+          kernel.closeModal();
+          this.refreshEnvFilterOptions();
+          kernel.toast(`Environment "${added}" added`, 'success');
+          if (typeof onCreated === 'function') onCreated(added);
+        } catch (err) {
+          kernel.toast(err.message, 'error');
+        }
+      });
+      kernel.openModal('Add Custom Environment', form);
+    },
+
     openHostModal(existingHost = null) {
       const { kernel, storage } = this._ctx;
       const defaults = storage.getSettings();
+      const environments = storage.getEnvironments();
       const isEdit = Boolean(existingHost);
+      const existingTags = Array.isArray(existingHost?.tags) ? existingHost.tags.join(', ') : '';
 
       const form = document.createElement('form');
       form.innerHTML = `
@@ -310,16 +377,23 @@
           </div>
           <div class="form-field">
             <label for="host-f-env">Environment</label>
-            <select id="host-f-env" class="select">
-              ${ENVIRONMENTS.map((env) => `<option value="${env}" ${(existingHost?.environment || 'Prod') === env ? 'selected' : ''}>${env}</option>`).join('')}
-            </select>
+            <div style="display:flex;gap:6px">
+              <select id="host-f-env" class="select" style="flex:1">
+                ${environments.map((env) => `<option value="${kernel.escapeHtml(env)}" ${(existingHost?.environment || environments[0] || 'Prod') === env ? 'selected' : ''}>${kernel.escapeHtml(env)}</option>`).join('')}
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="host-f-add-env" title="Add new environment">+</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="host-f-tags">Tags (comma-separated)</label>
+            <input id="host-f-tags" class="input mono" type="text" value="${kernel.escapeHtml(existingTags)}" placeholder="nginx, tls, edge">
           </div>
           <div class="form-field">
             <label for="host-f-expiry">Warranty / Cert Expiry Date</label>
             <input id="host-f-expiry" class="input mono" type="date" value="${kernel.escapeHtml(existingHost?.expiryDate || '')}">
           </div>
           <div class="form-field full">
-            <label for="host-f-notes">Notes</label>
+            <label for="host-f-notes">Notes (stored &amp; exported, hidden from main table)</label>
             <textarea id="host-f-notes" class="textarea" rows="2" placeholder="Role, rack location, hardware contract, TLS cert notes...">${kernel.escapeHtml(existingHost?.notes || '')}</textarea>
           </div>
         </div>
@@ -328,6 +402,23 @@
           <button type="submit" class="btn btn-primary">${isEdit ? 'Save Host' : 'Add Host'}</button>
         </div>
       `;
+
+      const envSelect = form.querySelector('#host-f-env');
+      form.querySelector('#host-f-add-env').addEventListener('click', () => {
+        const nextEnv = prompt('Enter new Environment name (e.g., Staging, DR, DMZ):');
+        if (!nextEnv || !nextEnv.trim()) return;
+        try {
+          const added = storage.addEnvironment(nextEnv.trim());
+          const updatedEnvs = storage.getEnvironments();
+          envSelect.innerHTML = updatedEnvs
+            .map((env) => `<option value="${kernel.escapeHtml(env)}" ${env === added ? 'selected' : ''}>${kernel.escapeHtml(env)}</option>`)
+            .join('');
+          this.refreshEnvFilterOptions();
+          kernel.toast(`Environment "${added}" added`, 'success');
+        } catch (err) {
+          kernel.toast(err.message, 'error');
+        }
+      });
 
       form.querySelector('#host-f-cancel').addEventListener('click', () => kernel.closeModal());
       form.addEventListener('submit', (e) => {
@@ -343,7 +434,8 @@
           sshUser: form.querySelector('#host-f-user').value.trim() || 'root',
           sshPort: Number(form.querySelector('#host-f-port').value) || 22,
           osModel: form.querySelector('#host-f-os').value.trim(),
-          environment: form.querySelector('#host-f-env').value,
+          environment: envSelect.value,
+          tags: form.querySelector('#host-f-tags').value,
           expiryDate: form.querySelector('#host-f-expiry').value,
           notes: form.querySelector('#host-f-notes').value.trim()
         });

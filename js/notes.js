@@ -320,6 +320,9 @@
       this._container = container;
       this._ctx = ctx;
       this._notes = [];
+      this._folders = [];
+      this._collapsedFolders = new Set();
+      this._dragNotePath = null;
       this._activeFilename = null;
       this._pageTitle = '';
       this._blocks = [];
@@ -381,6 +384,7 @@
             <p class="view-subtitle">Notion-style block editor backed by portable <code>notes/*.md</code> &bull; Type <code>/</code> for blocks &bull; <code>Ctrl+V</code> to paste screenshots</p>
           </div>
           <div class="toolbar">
+            <button id="notes-new-folder-btn" class="btn btn-secondary" type="button">+ New Folder</button>
             <button id="notes-new-btn" class="btn btn-primary" type="button">+ New Page</button>
           </div>
         </div>
@@ -388,7 +392,11 @@
         <div class="notes-layout">
           <aside class="notes-sidebar">
             <div class="notes-sidebar-header">
-              <input id="notes-search" class="input" type="search" placeholder="Filter pages..." value="${kernel.escapeHtml(this._searchQuery)}">
+              <input id="notes-search" class="input" type="search" placeholder="Filter pages &amp; folders..." value="${kernel.escapeHtml(this._searchQuery)}">
+              <div class="notes-sidebar-actions">
+                <button id="notes-side-new-page" class="btn btn-xs" type="button" style="flex:1">+ Page</button>
+                <button id="notes-side-new-folder" class="btn btn-xs" type="button" style="flex:1">+ Folder</button>
+              </div>
             </div>
             <div id="notes-file-list" class="notes-file-list"></div>
           </aside>
@@ -404,6 +412,7 @@
                 <div class="notes-toolbar-left">
                   <span class="muted" style="font-size:12px">notes /</span>
                   <span id="notes-active-title" class="mono" style="font-weight:600"></span>
+                  <button id="notes-move-btn" class="btn btn-xs" type="button" title="Move page to another folder">Move</button>
                   <button id="notes-rename-btn" class="btn btn-xs" type="button">Rename</button>
                   <button id="notes-delete-btn" class="btn btn-xs btn-danger" type="button">Delete</button>
                 </div>
@@ -452,7 +461,11 @@
       });
 
       this._container.querySelector('#notes-new-btn').addEventListener('click', () => this.promptNewNote());
+      this._container.querySelector('#notes-new-folder-btn').addEventListener('click', () => this.promptNewFolder());
+      this._container.querySelector('#notes-side-new-page').addEventListener('click', () => this.promptNewNote());
+      this._container.querySelector('#notes-side-new-folder').addEventListener('click', () => this.promptNewFolder());
       this._container.querySelector('#notes-empty-new').addEventListener('click', () => this.promptNewNote());
+      this._container.querySelector('#notes-move-btn').addEventListener('click', () => this.promptMoveNote());
       this._container.querySelector('#notes-rename-btn').addEventListener('click', () => this.promptRenameNote());
       this._container.querySelector('#notes-delete-btn').addEventListener('click', () => this.confirmDeleteNote());
       this._container.querySelector('#notes-save-btn').addEventListener('click', () => this.flushEditorSave());
@@ -605,8 +618,63 @@
     },
 
     async refreshNoteList() {
-      this._notes = await this._ctx.storage.listNotes();
+      const tree = await this._ctx.storage.listNotesTree();
+      this._folders = tree.folders;
+      this._notes = tree.notes;
       this.renderNoteListDom();
+    },
+
+    _buildTreeStructure(folders, notes) {
+      const root = { name: '', path: '', folders: new Map(), notes: [] };
+
+      const ensureFolderNode = (folderPath) => {
+        if (!folderPath) return root;
+        let curr = root;
+        let acc = '';
+        for (const seg of folderPath.split('/')) {
+          acc = acc ? `${acc}/${seg}` : seg;
+          if (!curr.folders.has(seg)) {
+            curr.folders.set(seg, { name: seg, path: acc, folders: new Map(), notes: [] });
+          }
+          curr = curr.folders.get(seg);
+        }
+        return curr;
+      };
+
+      for (const f of folders) ensureFolderNode(f);
+      for (const n of notes) {
+        const node = ensureFolderNode(n.folder || '');
+        node.notes.push(n);
+      }
+      return root;
+    },
+
+    async handleMoveNoteToFolder(notePath, targetFolder) {
+      const { storage, kernel } = this._ctx;
+      try {
+        if (this._activeFilename === notePath && this._dirty) {
+          await this.flushEditorSave();
+        }
+        const nextPath = await storage.moveNote(notePath, targetFolder);
+        if (nextPath === notePath) return;
+        if (this._activeFilename === notePath) {
+          this._activeFilename = nextPath;
+          const titleEl = this._container?.querySelector('#notes-active-title');
+          if (titleEl) titleEl.textContent = nextPath;
+        }
+        if (targetFolder) {
+          // Ensure target folder chain is expanded
+          let acc = '';
+          for (const seg of targetFolder.split('/')) {
+            acc = acc ? `${acc}/${seg}` : seg;
+            this._collapsedFolders.delete(acc);
+          }
+        }
+        await this.refreshNoteList();
+        kernel.toast(`Moved to ${targetFolder ? `${targetFolder}/` : 'notes/'}`, 'success');
+      } catch (err) {
+        kernel.toast(`Move failed: ${err.message}`, 'error');
+      }
     },
 
     renderNoteListDom() {
@@ -615,27 +683,171 @@
       if (!listEl) return;
 
       const q = this._searchQuery.trim().toLowerCase();
-      const filtered = this._notes.filter((n) => !q || n.filename.toLowerCase().includes(q));
+      listEl.innerHTML = '';
 
-      if (filtered.length === 0) {
-        listEl.innerHTML = `<div class="muted" style="font-size:12px;padding:12px;text-align:center">No pages</div>`;
+      // Root drop target header (allows dragging any file back to notes/ root)
+      const rootDrop = document.createElement('div');
+      rootDrop.className = 'tree-root-row';
+      rootDrop.innerHTML = `<span class="mono">notes/</span><span class="muted" style="font-size:10.5px">drop to move to root</span>`;
+      rootDrop.addEventListener('dragover', (e) => {
+        if (!this._dragNotePath) return;
+        e.preventDefault();
+        rootDrop.classList.add('tree-drop-target');
+      });
+      rootDrop.addEventListener('dragleave', () => rootDrop.classList.remove('tree-drop-target'));
+      rootDrop.addEventListener('drop', (e) => {
+        e.preventDefault();
+        rootDrop.classList.remove('tree-drop-target');
+        const notePath = e.dataTransfer.getData('text/plain') || this._dragNotePath;
+        if (notePath) this.handleMoveNoteToFolder(notePath, '');
+      });
+      listEl.appendChild(rootDrop);
+
+      if (q) {
+        const filtered = this._notes.filter((n) => n.path.toLowerCase().includes(q));
+        if (filtered.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'muted';
+          empty.style.cssText = 'font-size:12px;padding:12px;text-align:center';
+          empty.textContent = 'No matching pages';
+          listEl.appendChild(empty);
+          return;
+        }
+        for (const note of filtered) {
+          listEl.appendChild(this._buildNoteTreeItem(note, 0, true));
+        }
         return;
       }
 
-      listEl.innerHTML = '';
-      for (const note of filtered) {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = `note-list-item ${note.filename === this._activeFilename ? 'active' : ''}`;
-        item.innerHTML = `
-          <div class="note-list-info">
-            <div class="note-list-name">${kernel.escapeHtml(note.filename)}</div>
-            <div class="note-list-date">${new Date(note.lastModified).toLocaleDateString()} &bull; ${(note.size / 1024).toFixed(1)} KB</div>
-          </div>
-        `;
-        item.addEventListener('click', () => this.openNote(note.filename));
-        listEl.appendChild(item);
+      if (this._folders.length === 0 && this._notes.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.style.cssText = 'font-size:12px;padding:12px;text-align:center';
+        empty.textContent = 'No pages or folders yet';
+        listEl.appendChild(empty);
+        return;
       }
+
+      const rootNode = this._buildTreeStructure(this._folders, this._notes);
+      this._renderTreeNode(rootNode, listEl, 0);
+    },
+
+    _renderTreeNode(node, container, depth) {
+      const { kernel, storage } = this._ctx;
+
+      // Render subfolders first (alphabetically)
+      const subFolders = Array.from(node.folders.values()).sort((a, b) => a.name.localeCompare(b.name));
+      for (const folder of subFolders) {
+        const isCollapsed = this._collapsedFolders.has(folder.path);
+        const folderRow = document.createElement('div');
+        folderRow.className = 'tree-folder-row';
+        folderRow.style.paddingLeft = `${8 + depth * 14}px`;
+        folderRow.innerHTML = `
+          <span class="tree-chevron">${isCollapsed ? '▸' : '▾'}</span>
+          <span class="tree-folder-icon" aria-hidden="true">📁</span>
+          <span class="tree-folder-name">${kernel.escapeHtml(folder.name)}</span>
+          <span class="tree-folder-actions">
+            <button type="button" class="tree-mini-btn" data-folder-add-note title="New page in ${kernel.escapeHtml(folder.path)}">+</button>
+            <button type="button" class="tree-mini-btn" data-folder-delete title="Delete folder ${kernel.escapeHtml(folder.path)}">&times;</button>
+          </span>
+        `;
+
+        folderRow.addEventListener('click', (e) => {
+          if (e.target.closest('.tree-mini-btn')) return;
+          if (this._collapsedFolders.has(folder.path)) {
+            this._collapsedFolders.delete(folder.path);
+          } else {
+            this._collapsedFolders.add(folder.path);
+          }
+          this.renderNoteListDom();
+        });
+
+        folderRow.querySelector('[data-folder-add-note]').addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.promptNewNote(folder.path);
+        });
+
+        folderRow.querySelector('[data-folder-delete]').addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!confirm(`Delete folder "${folder.path}" and all notes inside it?`)) return;
+          try {
+            if (this._activeFilename && (this._activeFilename === folder.path || this._activeFilename.startsWith(`${folder.path}/`))) {
+              this._dirty = false;
+              this._activeFilename = null;
+              storage.revokeAssetUrls();
+            }
+            await storage.deleteFolder(folder.path);
+            await this.refreshNoteList();
+            if (!this._activeFilename) {
+              if (this._notes.length > 0) {
+                await this.openNote(this._notes[0].path);
+              } else {
+                this._container.querySelector('#notes-editor-wrap').classList.add('hidden');
+                this._container.querySelector('#notes-empty').classList.remove('hidden');
+              }
+            }
+            kernel.toast(`Deleted folder "${folder.path}"`, 'info');
+          } catch (err) {
+            kernel.toast(`Delete folder failed: ${err.message}`, 'error');
+          }
+        });
+
+        // Drag-and-drop target for moving .md files into this folder
+        folderRow.addEventListener('dragover', (e) => {
+          if (!this._dragNotePath) return;
+          e.preventDefault();
+          folderRow.classList.add('tree-drop-target');
+        });
+        folderRow.addEventListener('dragleave', () => folderRow.classList.remove('tree-drop-target'));
+        folderRow.addEventListener('drop', (e) => {
+          e.preventDefault();
+          folderRow.classList.remove('tree-drop-target');
+          const notePath = e.dataTransfer.getData('text/plain') || this._dragNotePath;
+          if (notePath) this.handleMoveNoteToFolder(notePath, folder.path);
+        });
+
+        container.appendChild(folderRow);
+
+        if (!isCollapsed) {
+          this._renderTreeNode(folder, container, depth + 1);
+        }
+      }
+
+      // Render .md notes in this folder
+      const sortedNotes = [...node.notes].sort((a, b) => a.name.localeCompare(b.name));
+      for (const note of sortedNotes) {
+        container.appendChild(this._buildNoteTreeItem(note, depth, false));
+      }
+    },
+
+    _buildNoteTreeItem(note, depth, showFullPath) {
+      const { kernel } = this._ctx;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.draggable = true;
+      item.className = `note-list-item ${note.path === this._activeFilename ? 'active' : ''}`;
+      item.style.paddingLeft = `${10 + depth * 14}px`;
+      item.title = `${note.path} (drag onto any folder to move)`;
+      item.innerHTML = `
+        <span class="tree-file-icon" aria-hidden="true">📄</span>
+        <div class="note-list-info">
+          <div class="note-list-name">${kernel.escapeHtml(showFullPath ? note.path : note.name)}</div>
+          <div class="note-list-date">${new Date(note.lastModified).toLocaleDateString()} &bull; ${(note.size / 1024).toFixed(1)} KB</div>
+        </div>
+      `;
+      item.addEventListener('click', () => this.openNote(note.path));
+      item.addEventListener('dragstart', (e) => {
+        this._dragNotePath = note.path;
+        e.dataTransfer.setData('text/plain', note.path);
+        e.dataTransfer.effectAllowed = 'move';
+        item.classList.add('is-dragging');
+      });
+      item.addEventListener('dragend', () => {
+        this._dragNotePath = null;
+        item.classList.remove('is-dragging');
+        this._container?.querySelectorAll('.tree-drop-target').forEach((el) => el.classList.remove('tree-drop-target'));
+      });
+      return item;
     },
 
     async openNote(filename) {
@@ -1718,13 +1930,22 @@
       dirtyInfo.style.color = this._dirty ? 'var(--accent-amber)' : 'var(--accent-green)';
     },
 
-    promptNewNote() {
+    promptNewNote(defaultFolder = '') {
       const { kernel, storage } = this._ctx;
       const form = document.createElement('form');
       form.innerHTML = `
-        <div class="form-field">
-          <label for="note-new-name">Page Filename (.md)</label>
-          <input id="note-new-name" class="input mono" type="text" required placeholder="e.g., k8s-incident-postmortem.md">
+        <div class="form-grid">
+          <div class="form-field full">
+            <label for="note-new-folder">Folder</label>
+            <select id="note-new-folder" class="select mono">
+              <option value="">notes/ (Root)</option>
+              ${this._folders.map((f) => `<option value="${kernel.escapeHtml(f)}" ${f === defaultFolder ? 'selected' : ''}>notes/${kernel.escapeHtml(f)}/</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-field full">
+            <label for="note-new-name">Page Filename (.md)</label>
+            <input id="note-new-name" class="input mono" type="text" required placeholder="e.g., k8s-incident-postmortem.md">
+          </div>
         </div>
         <div class="form-actions">
           <button type="button" class="btn btn-secondary" id="note-new-cancel">Cancel</button>
@@ -1734,10 +1955,12 @@
       form.querySelector('#note-new-cancel').addEventListener('click', () => kernel.closeModal());
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const folder = form.querySelector('#note-new-folder').value;
         const raw = form.querySelector('#note-new-name').value.trim();
         if (!raw) return;
+        const fullPath = folder ? `${folder}/${raw}` : raw;
         try {
-          const created = await storage.createNote(raw);
+          const created = await storage.createNote(fullPath);
           kernel.closeModal();
           await this.refreshNoteList();
           await this.openNote(created);
@@ -1747,6 +1970,77 @@
         }
       });
       kernel.openModal('Create Markdown Page', form);
+    },
+
+    promptNewFolder(defaultParent = '') {
+      const { kernel, storage } = this._ctx;
+      const form = document.createElement('form');
+      form.innerHTML = `
+        <div class="form-grid">
+          <div class="form-field full">
+            <label for="folder-parent">Parent Folder</label>
+            <select id="folder-parent" class="select mono">
+              <option value="">notes/ (Root)</option>
+              ${this._folders.map((f) => `<option value="${kernel.escapeHtml(f)}" ${f === defaultParent ? 'selected' : ''}>notes/${kernel.escapeHtml(f)}/</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-field full">
+            <label for="folder-new-name">Folder Name *</label>
+            <input id="folder-new-name" class="input mono" type="text" required placeholder="e.g., linux, networking, k8s/prod">
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" id="folder-new-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create Folder</button>
+        </div>
+      `;
+      form.querySelector('#folder-new-cancel').addEventListener('click', () => kernel.closeModal());
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const parent = form.querySelector('#folder-parent').value;
+        const name = form.querySelector('#folder-new-name').value.trim();
+        if (!name) return;
+        const fullPath = parent ? `${parent}/${name}` : name;
+        try {
+          const created = await storage.createFolder(fullPath);
+          kernel.closeModal();
+          await this.refreshNoteList();
+          kernel.toast(`Created folder notes/${created}/`, 'success');
+        } catch (err) {
+          kernel.toast(err.message, 'error');
+        }
+      });
+      kernel.openModal('Create Notes Folder', form);
+    },
+
+    promptMoveNote(targetPath = null) {
+      const notePath = targetPath || this._activeFilename;
+      if (!notePath) return;
+      const { kernel } = this._ctx;
+      const currentFolder = notePath.includes('/') ? notePath.slice(0, notePath.lastIndexOf('/')) : '';
+
+      const form = document.createElement('form');
+      form.innerHTML = `
+        <div class="form-field">
+          <label for="note-move-folder">Move <code class="mono">${kernel.escapeHtml(notePath)}</code> to:</label>
+          <select id="note-move-folder" class="select mono">
+            <option value="" ${currentFolder === '' ? 'selected' : ''}>notes/ (Root)</option>
+            ${this._folders.map((f) => `<option value="${kernel.escapeHtml(f)}" ${f === currentFolder ? 'selected' : ''}>notes/${kernel.escapeHtml(f)}/</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" id="note-move-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">Move Page</button>
+        </div>
+      `;
+      form.querySelector('#note-move-cancel').addEventListener('click', () => kernel.closeModal());
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const destFolder = form.querySelector('#note-move-folder').value;
+        kernel.closeModal();
+        await this.handleMoveNoteToFolder(notePath, destFolder);
+      });
+      kernel.openModal('Move Page to Folder', form);
     },
 
     promptRenameNote() {

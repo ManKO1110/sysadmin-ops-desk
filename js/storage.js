@@ -45,7 +45,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.0',
+          appVersion: this.kernel ? this.kernel.version : '1.0.1',
           createdAt: now,
           updatedAt: now,
           revision: 1
@@ -53,7 +53,8 @@
         settings: {
           expiryWarningDays: 30,
           defaultSshUser: 'root',
-          defaultSshPort: 22
+          defaultSshPort: 22,
+          environments: ['Prod', 'UAT', 'Dev', 'Infra']
         },
         tasks: [],
         inventory: []
@@ -63,20 +64,61 @@
     _normalizeData(raw) {
       const defaults = this._createDefaultData();
       const parsed = raw && typeof raw === 'object' ? raw : {};
+      const inventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
+      const rawEnvs = Array.isArray(parsed.settings?.environments) && parsed.settings.environments.length
+        ? parsed.settings.environments
+        : defaults.settings.environments;
+      const envSet = [];
+      const seen = new Set();
+      const pushEnv = (name) => {
+        const clean = String(name || '').trim();
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          envSet.push(clean);
+        }
+      };
+      rawEnvs.forEach(pushEnv);
+      inventory.forEach((h) => pushEnv(h?.environment));
+      if (envSet.length === 0) defaults.settings.environments.forEach(pushEnv);
+
       return {
         meta: {
           ...defaults.meta,
           ...(parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : {}),
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.0'
+          appVersion: this.kernel ? this.kernel.version : '1.0.1'
         },
         settings: {
           ...defaults.settings,
-          ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {})
+          ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),
+          environments: envSet
         },
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
-        inventory: Array.isArray(parsed.inventory) ? parsed.inventory : []
+        inventory: inventory.map((h) => ({
+          ...h,
+          tags: this._normalizeTags(h?.tags)
+        }))
       };
+    }
+
+    _normalizeTags(tagsInput) {
+      const list = Array.isArray(tagsInput)
+        ? tagsInput
+        : String(tagsInput || '').split(',');
+      const result = [];
+      const seen = new Set();
+      for (const item of list) {
+        const clean = String(item || '').trim().replace(/^#/, '');
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          result.push(clean);
+        }
+      }
+      return result;
     }
 
     /**
@@ -222,13 +264,37 @@
       return this._data.inventory;
     }
 
+    getEnvironments() {
+      const envs = this._data.settings.environments;
+      return Array.isArray(envs) && envs.length ? envs : ['Prod', 'UAT', 'Dev', 'Infra'];
+    }
+
+    addEnvironment(envName) {
+      const clean = String(envName || '').trim();
+      if (!clean) throw new Error('Environment name cannot be empty.');
+      const current = this.getEnvironments();
+      const existing = current.find((e) => e.toLowerCase() === clean.toLowerCase());
+      if (existing) return existing;
+      this._data.settings.environments = [...current, clean];
+      this.scheduleSave('settings');
+      this.bus.emit('inventory:updated', this._data.inventory);
+      this.bus.emit('data:changed', { scope: 'settings' });
+      return clean;
+    }
+
     saveHost(host) {
       const now = new Date().toISOString();
+      const envName = String(host.environment || 'Prod').trim() || 'Prod';
+      const currentEnvs = this.getEnvironments();
+      if (!currentEnvs.some((e) => e.toLowerCase() === envName.toLowerCase())) {
+        this._data.settings.environments = [...currentEnvs, envName];
+      }
       const normalized = {
         ...host,
         sshPort: Number(host.sshPort) || this._data.settings.defaultSshPort || 22,
         sshUser: (host.sshUser || this._data.settings.defaultSshUser || 'root').trim(),
-        environment: host.environment || 'Prod'
+        environment: envName,
+        tags: this._normalizeTags(host.tags)
       };
       const idx = this._data.inventory.findIndex((h) => h.id === normalized.id);
       if (idx >= 0) {
@@ -246,6 +312,7 @@
           sshPort: normalized.sshPort,
           osModel: normalized.osModel || '',
           environment: normalized.environment,
+          tags: normalized.tags,
           expiryDate: normalized.expiryDate || '',
           notes: normalized.notes || '',
           createdAt: now,
@@ -307,55 +374,148 @@
     }
 
     // ------------------------------------------------------------------------
-    // Markdown Notes CRUD (notes/*.md)
+    // Markdown Notes & Folders CRUD (notes/**/*.md)
     // ------------------------------------------------------------------------
 
+    _sanitizeSegment(seg) {
+      const clean = String(seg || '')
+        .trim()
+        .replace(/^\.+/, '')
+        .replace(/[<>:"|?*\x00-\x1f\\/]+/g, '-')
+        .trim();
+      if (!clean || clean === '.' || clean === '..') {
+        return '';
+      }
+      return clean;
+    }
+
+    sanitizeFolderPath(folderPath) {
+      const parts = String(folderPath || '')
+        .replace(/\\/g, '/')
+        .split('/')
+        .map((s) => this._sanitizeSegment(s))
+        .filter(Boolean);
+      return parts.join('/');
+    }
+
     sanitizeNoteFilename(input) {
-      let name = String(input || '').trim();
-      // Strip path separators to prevent directory traversal
-      name = name.replace(/[\\/]+/g, '-').replace(/^\.+/, '');
-      name = name.replace(/[<>:"|?*\x00-\x1f]/g, '-').trim();
-      if (!name) {
+      const raw = String(input || '').trim().replace(/\\/g, '/');
+      const rawParts = raw.split('/').filter(Boolean);
+      if (rawParts.length === 0) {
         throw new Error('Note filename cannot be empty.');
       }
-      if (!name.toLowerCase().endsWith('.md')) {
-        name += '.md';
+      const rawBase = rawParts.pop();
+      const folder = rawParts.map((s) => this._sanitizeSegment(s)).filter(Boolean).join('/');
+      let base = this._sanitizeSegment(rawBase);
+      if (!base) {
+        throw new Error('Note filename cannot be empty.');
       }
-      return name;
+      if (!base.toLowerCase().endsWith('.md')) {
+        base += '.md';
+      }
+      return folder ? `${folder}/${base}` : base;
+    }
+
+    _splitNotePath(notePath) {
+      const safe = this.sanitizeNoteFilename(notePath);
+      const idx = safe.lastIndexOf('/');
+      if (idx < 0) return { folder: '', name: safe, path: safe };
+      return {
+        folder: safe.slice(0, idx),
+        name: safe.slice(idx + 1),
+        path: safe
+      };
+    }
+
+    async _resolveNotesDir(folderPath, { create = false } = {}) {
+      let dir = this.notesHandle;
+      const clean = this.sanitizeFolderPath(folderPath);
+      if (!clean) return dir;
+      for (const seg of clean.split('/')) {
+        dir = await dir.getDirectoryHandle(seg, { create });
+      }
+      return dir;
+    }
+
+    async listNotesTree() {
+      if (!this.isConnected()) return { folders: [], notes: [] };
+      const folders = [];
+      const notes = [];
+
+      const walk = async (dirHandle, prefix) => {
+        for await (const [name, handle] of dirHandle.entries()) {
+          if (name.startsWith('.')) continue;
+          const relPath = prefix ? `${prefix}/${name}` : name;
+          if (handle.kind === 'directory') {
+            folders.push(relPath);
+            await walk(handle, relPath);
+          } else if (handle.kind === 'file' && name.toLowerCase().endsWith('.md')) {
+            const file = await handle.getFile();
+            notes.push({
+              path: relPath,
+              filename: relPath,
+              name,
+              folder: prefix,
+              size: file.size,
+              lastModified: file.lastModified
+            });
+          }
+        }
+      };
+
+      await walk(this.notesHandle, '');
+      folders.sort((a, b) => a.localeCompare(b));
+      notes.sort((a, b) => b.lastModified - a.lastModified || a.path.localeCompare(b.path));
+      return { folders, notes };
     }
 
     async listNotes() {
-      if (!this.isConnected()) return [];
-      const entries = [];
-      for await (const [name, handle] of this.notesHandle.entries()) {
-        if (handle.kind === 'file' && name.toLowerCase().endsWith('.md')) {
-          const file = await handle.getFile();
-          entries.push({
-            filename: name,
-            size: file.size,
-            lastModified: file.lastModified
-          });
-        }
-      }
-      entries.sort((a, b) => b.lastModified - a.lastModified || a.filename.localeCompare(b.filename));
-      return entries;
+      const { notes } = await this.listNotesTree();
+      return notes;
     }
 
-    async readNote(filename) {
+    async createFolder(folderPath) {
       if (!this.isConnected()) throw new Error('Workspace not connected.');
-      const safeName = this.sanitizeNoteFilename(filename);
-      const handle = await this.notesHandle.getFileHandle(safeName);
+      const safe = this.sanitizeFolderPath(folderPath);
+      if (!safe) throw new Error('Folder name cannot be empty.');
+      await this._enqueueWrite(async () => {
+        await this._resolveNotesDir(safe, { create: true });
+      });
+      this.bus.emit('notes:updated', { folder: safe });
+      return safe;
+    }
+
+    async deleteFolder(folderPath) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const safe = this.sanitizeFolderPath(folderPath);
+      if (!safe) throw new Error('Cannot delete root notes folder.');
+      const idx = safe.lastIndexOf('/');
+      const parentPath = idx < 0 ? '' : safe.slice(0, idx);
+      const folderName = idx < 0 ? safe : safe.slice(idx + 1);
+      await this._enqueueWrite(async () => {
+        const parentDir = await this._resolveNotesDir(parentPath, { create: false });
+        await parentDir.removeEntry(folderName, { recursive: true });
+      });
+      this.bus.emit('notes:updated', { deletedFolder: safe });
+    }
+
+    async readNote(notePath) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const { folder, name } = this._splitNotePath(notePath);
+      const dir = await this._resolveNotesDir(folder, { create: false });
+      const handle = await dir.getFileHandle(name);
       const file = await handle.getFile();
       return await file.text();
     }
 
-    async writeNote(filename, content) {
+    async writeNote(notePath, content) {
       if (!this.isConnected()) throw new Error('Workspace not connected.');
-      const safeName = this.sanitizeNoteFilename(filename);
+      const { folder, name, path: safePath } = this._splitNotePath(notePath);
       return this._enqueueWrite(async () => {
         this.bus.emit('storage:saving', { reason: 'note', timestamp: Date.now() });
         try {
-          const handle = await this.notesHandle.getFileHandle(safeName, { create: true });
+          const dir = await this._resolveNotesDir(folder, { create: true });
+          const handle = await dir.getFileHandle(name, { create: true });
           const writable = await handle.createWritable();
           await writable.write(String(content ?? ''));
           await writable.close();
@@ -363,60 +523,72 @@
             timestamp: Date.now(),
             meta: { ...this._data.meta }
           });
-          this.bus.emit('notes:updated', { filename: safeName });
-          return safeName;
+          this.bus.emit('notes:updated', { filename: safePath });
+          return safePath;
         } catch (err) {
-          this.bus.emit('storage:error', { error: err, context: safeName });
+          this.bus.emit('storage:error', { error: err, context: safePath });
           throw err;
         }
       });
     }
 
-    async createNote(filename, initialContent = '') {
-      const safeName = this.sanitizeNoteFilename(filename);
-      // Avoid silently overwriting an existing note on create
+    async createNote(notePath, initialContent = '') {
+      const { folder, name, path: safePath } = this._splitNotePath(notePath);
       try {
-        await this.notesHandle.getFileHandle(safeName);
-        throw new Error(`Note "${safeName}" already exists.`);
+        const dir = await this._resolveNotesDir(folder, { create: false });
+        await dir.getFileHandle(name);
+        throw new Error(`Note "${safePath}" already exists.`);
       } catch (err) {
         if (err.name !== 'NotFoundError') {
           throw err;
         }
       }
-      const title = safeName.replace(/\.md$/i, '');
+      const title = name.replace(/\.md$/i, '');
       const body = initialContent || `# ${title}\n\n`;
-      await this.writeNote(safeName, body);
-      return safeName;
+      await this.writeNote(safePath, body);
+      return safePath;
     }
 
-    async renameNote(oldFilename, newFilename) {
+    async renameNote(oldNotePath, newNotePath) {
       if (!this.isConnected()) throw new Error('Workspace not connected.');
-      const oldSafe = this.sanitizeNoteFilename(oldFilename);
-      const newSafe = this.sanitizeNoteFilename(newFilename);
-      if (oldSafe === newSafe) return newSafe;
+      const oldParts = this._splitNotePath(oldNotePath);
+      const newParts = this._splitNotePath(newNotePath);
+      if (oldParts.path === newParts.path) return newParts.path;
 
       // Ensure destination doesn't already exist
       try {
-        await this.notesHandle.getFileHandle(newSafe);
-        throw new Error(`A note named "${newSafe}" already exists.`);
+        const destDir = await this._resolveNotesDir(newParts.folder, { create: false });
+        await destDir.getFileHandle(newParts.name);
+        throw new Error(`A note named "${newParts.path}" already exists.`);
       } catch (err) {
         if (err.name !== 'NotFoundError') throw err;
       }
 
-      const content = await this.readNote(oldSafe);
-      await this.writeNote(newSafe, content);
-      await this.notesHandle.removeEntry(oldSafe);
-      this.bus.emit('notes:updated', { filename: newSafe });
-      return newSafe;
+      const content = await this.readNote(oldParts.path);
+      await this.writeNote(newParts.path, content);
+      await this._enqueueWrite(async () => {
+        const oldDir = await this._resolveNotesDir(oldParts.folder, { create: false });
+        await oldDir.removeEntry(oldParts.name);
+      });
+      this.bus.emit('notes:updated', { filename: newParts.path, movedFrom: oldParts.path });
+      return newParts.path;
     }
 
-    async deleteNote(filename) {
+    async moveNote(oldNotePath, targetFolderPath) {
+      const oldParts = this._splitNotePath(oldNotePath);
+      const destFolder = this.sanitizeFolderPath(targetFolderPath);
+      const nextPath = destFolder ? `${destFolder}/${oldParts.name}` : oldParts.name;
+      return this.renameNote(oldParts.path, nextPath);
+    }
+
+    async deleteNote(notePath) {
       if (!this.isConnected()) throw new Error('Workspace not connected.');
-      const safeName = this.sanitizeNoteFilename(filename);
+      const { folder, name, path: safePath } = this._splitNotePath(notePath);
       await this._enqueueWrite(async () => {
-        await this.notesHandle.removeEntry(safeName);
+        const dir = await this._resolveNotesDir(folder, { create: false });
+        await dir.removeEntry(name);
       });
-      this.bus.emit('notes:updated', { deleted: safeName });
+      this.bus.emit('notes:updated', { deleted: safePath });
     }
 
     // ------------------------------------------------------------------------
@@ -568,6 +740,7 @@
           sshPort: 22,
           osModel: 'Ubuntu 24.04 LTS',
           environment: 'Prod',
+          tags: ['nginx', 'tls', 'edge'],
           expiryDate: addDaysIso(11),
           notes: 'Primary Nginx reverse proxy — TLS wildcard cert renewal due'
         },
@@ -579,6 +752,7 @@
           sshPort: 2222,
           osModel: 'Debian 12 / NVMe RAID10',
           environment: 'Prod',
+          tags: ['postgres', 'database'],
           expiryDate: addDaysIso(26),
           notes: 'PostgreSQL 16 primary; hardware support contract expiring'
         },
@@ -590,6 +764,7 @@
           sshPort: 22,
           osModel: 'Rocky Linux 9.4',
           environment: 'UAT',
+          tags: ['k8s', 'worker'],
           expiryDate: addDaysIso(140),
           notes: 'UAT worker node for pre-release smoke tests'
         },
@@ -601,6 +776,7 @@
           sshPort: 2200,
           osModel: 'Alpine Linux 3.20',
           environment: 'Infra',
+          tags: ['bastion', 'wireguard', 'ssh'],
           expiryDate: addDaysIso(310),
           notes: 'WireGuard + SSH jump host'
         }
