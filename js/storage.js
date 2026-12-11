@@ -46,7 +46,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.2',
+          appVersion: this.kernel ? this.kernel.version : '1.0.3',
           createdAt: now,
           updatedAt: now,
           revision: 1
@@ -58,7 +58,8 @@
           environments: ['Prod', 'UAT', 'Dev', 'Infra']
         },
         tasks: [],
-        inventory: []
+        inventory: [],
+        passwordHistory: []
       };
     }
 
@@ -101,7 +102,7 @@
           ...defaults.meta,
           ...(parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta) ? parsed.meta : {}),
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.2'
+          appVersion: this.kernel ? this.kernel.version : '1.0.3'
         },
         settings: {
           ...defaults.settings,
@@ -114,7 +115,19 @@
           environments: envSet
         },
         tasks: normalizedTasks,
-        inventory: normalizedInventory
+        inventory: normalizedInventory,
+        passwordHistory: Array.isArray(parsed.passwordHistory)
+          ? parsed.passwordHistory
+            .filter((p) => p && typeof p === 'object' && typeof p.value === 'string' && p.value.length > 0)
+            .slice(0, 20)
+            .map((p) => ({
+              id: String(p.id || '').trim() || (this.kernel ? this.kernel.uid('pwd') : `pwd_${Date.now().toString(36)}`),
+              value: p.value,
+              length: Number(p.length) || p.value.length,
+              entropyBits: Number(p.entropyBits) || 0,
+              createdAt: p.createdAt || new Date().toISOString()
+            }))
+          : []
       };
     }
 
@@ -416,6 +429,33 @@
       this.scheduleSave('inventory');
       this.bus.emit('inventory:updated', this._data.inventory);
       this.bus.emit('data:changed', { scope: 'inventory' });
+    }
+
+    getPasswordHistory() {
+      return Array.isArray(this._data.passwordHistory) ? this._data.passwordHistory : [];
+    }
+
+    addPasswordHistory(entry) {
+      if (!entry || typeof entry.value !== 'string' || !entry.value) return;
+      const list = this.getPasswordHistory();
+      const item = {
+        id: entry.id || (this.kernel ? this.kernel.uid('pwd') : `pwd_${Date.now().toString(36)}`),
+        value: entry.value,
+        length: Number(entry.length) || entry.value.length,
+        entropyBits: Number(entry.entropyBits) || 0,
+        createdAt: entry.createdAt || new Date().toISOString()
+      };
+      this._data.passwordHistory = [item, ...list].slice(0, 20);
+      this.scheduleSave('passwordHistory');
+      this.bus.emit('utilities:passwords-updated', this._data.passwordHistory);
+      this.bus.emit('data:changed', { scope: 'passwordHistory' });
+    }
+
+    clearPasswordHistory() {
+      this._data.passwordHistory = [];
+      this.scheduleSave('passwordHistory');
+      this.bus.emit('utilities:passwords-updated', this._data.passwordHistory);
+      this.bus.emit('data:changed', { scope: 'passwordHistory' });
     }
 
     scheduleSave(reason = 'auto') {

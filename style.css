@@ -2068,6 +2068,113 @@ html, body {
 }
 
 /* ==========================================================================
+   Ops Utilities Module
+   ========================================================================== */
+
+.util-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.util-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.util-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.util-kv-item {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-md);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.util-kv-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.util-kv-val-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.util-kv-val {
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.util-cron-summary {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-default);
+  font-size: 12.5px;
+  color: var(--accent-blue);
+}
+
+.pwd-output-box {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.pwd-display-input {
+  flex: 1;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.util-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.yaml-status {
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  border: 1px solid transparent;
+}
+
+.yaml-valid {
+  background: var(--accent-green-bg);
+  border-color: rgba(63, 185, 80, 0.35);
+  color: var(--accent-green);
+}
+
+.yaml-invalid {
+  background: var(--accent-red-bg);
+  border-color: rgba(248, 81, 73, 0.45);
+  color: var(--error-text);
+}
+
+.yaml-issue-err {
+  border-color: rgba(248, 81, 73, 0.35);
+}
+
+/* ==========================================================================
    Modals & Toasts
    ========================================================================== */
 

@@ -1,7 +1,7 @@
 # SysAdmin Ops Desk — Project Handoff Guide
 
-**Version:** `v1.0.2`  
-**Repository:** `https://github.com/ManKO1110/sysadmin-ops-desk.git` (branch `master`, tag `v1.0.2`)  
+**Version:** `v1.0.3`  
+**Repository:** `https://github.com/ManKO1110/sysadmin-ops-desk.git` (branch `master`, tag `v1.0.3`)  
 **Stack:** Pure HTML5, CSS3, Vanilla JavaScript (ES6+) — **zero backend, zero npm/build steps, zero external CDN dependencies (100% offline)**.
 
 ---
@@ -36,7 +36,8 @@ Anyone maintaining or extending this project must preserve these core rules:
 | `js/inventory.js` | Filterable/searchable IT asset table (`Hostname`, `IP Address`, `SSH User`, `SSH Port`, `OS / Model`, `Environment`, `Tags`, `Expiry Date`, `SSH & Actions`), custom environments (`+ Env`), clickable `#tag` chips & tag search, hidden `Notes` column (kept in modal + CSV export), one-click `ssh://user@ip:port` launcher, `Copy SSH`, and RFC-4180 CSV export. |
 | `js/notes.js` | Notion-style block Markdown editor (`Blocks` / `Raw .md` toggle), collapsible `notes/` folder tree view, drag-and-drop & `Move` modal for moving `.md` files across folders, `/` slash command menu, live Markdown shortcuts (`#`, `##`, `###`, `-`, `1.`, `[]`, `>`, `---`, ```` ``` ````), drag-reorder blocks, editable pipe tables, code blocks with language selector & `Copy` button, and `Ctrl+V` clipboard image capture to `assets/`. |
 | `js/snippets.js` | Snippets & Commands module backed by `snippets/*.md` with frontmatter, tag filter bar with usage counts, language/keyword/tag search, and verbatim one-click clipboard copy. |
-| `tests/smoke-test.js` | Zero-dependency Node regression test suite (8 automated checks covering syntax, fresh workspace init, legacy `v1.0.0` normalization, future `v2.0.0` field preservation, corrupt JSON backup recovery, nested notes tree/move + unreadable file handling, ObjectURL cleanup, and snippets frontmatter CRUD/resilience). |
+| `js/utilities.js` | Offline Ops Utilities module: IPv4 CIDR/Subnet calculator & splitter, 5-field Cron parser (next 10 runs), Web Crypto strong password generator (recent 20 history in `data.json`), and YAML syntax/lint checker. |
+| `tests/smoke-test.js` | Zero-dependency Node regression test suite covering syntax, workspace init, schema migration, corrupt JSON recovery, notes tree/move, assets ObjectURL cleanup, snippets frontmatter CRUD, and Ops Utilities engines (CIDR, Cron, Password history cap, YAML). |
 | `docs/designs/liquid-glass-ui.md` | UI design document for the Liquid Glass theme. |
 
 ---

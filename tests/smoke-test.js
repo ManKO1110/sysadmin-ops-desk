@@ -6,6 +6,7 @@
  */
 
 const assert = require('assert');
+const nodeCrypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -105,15 +106,17 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.2',
+    version: '1.0.3',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
-    setStorageService(svc) { this.storage = svc; }
+    setStorageService(svc) { this.storage = svc; },
+    registerModule() {}
   };
 
   const sandbox = {
     window: {},
     Blob: FakeBlob,
+    crypto: nodeCrypto.webcrypto,
     URL: {
       createObjectURL: () => `blob:mock-${++urlSeq}`,
       revokeObjectURL: (u) => revokedUrls.push(u)
@@ -121,7 +124,8 @@ function createSandbox() {
     console,
     setTimeout,
     clearTimeout,
-    Date
+    Date,
+    Uint32Array
   };
   sandbox.window = sandbox;
   sandbox.window.EventBus = bus;
@@ -130,9 +134,12 @@ function createSandbox() {
 
   const storageCode = fs.readFileSync(path.join(ROOT, 'js', 'storage.js'), 'utf8');
   vm.runInNewContext(storageCode, sandbox, { filename: 'js/storage.js' });
+  const utilCode = fs.readFileSync(path.join(ROOT, 'js', 'utilities.js'), 'utf8');
+  vm.runInNewContext(utilCode, sandbox, { filename: 'js/utilities.js' });
 
   return {
     storage: sandbox.window.StorageService,
+    utils: sandbox.window.OpsUtilities,
     bus,
     kernel,
     toasts,
@@ -330,6 +337,78 @@ async function runTests() {
     await storage.deleteSnippet('manual-note.md');
     const afterDelete = await storage.listSnippets();
     assert.strictEqual(afterDelete.length, 1);
+  });
+
+  await test('9. Ops Utilities: CIDR / Subnet calculator & splitter handles /24, /31, /32, /0', async () => {
+    const { utils } = createSandbox();
+    const c24 = utils.parseCidr('10.0.1.10/24');
+    assert.strictEqual(c24.network, '10.0.1.0');
+    assert.strictEqual(c24.broadcast, '10.0.1.255');
+    assert.strictEqual(c24.mask, '255.255.255.0');
+    assert.strictEqual(c24.firstHost, '10.0.1.1');
+    assert.strictEqual(c24.lastHost, '10.0.1.254');
+    assert.strictEqual(c24.usableHosts, 254);
+    assert.strictEqual(c24.scope, 'Private (RFC 1918)');
+
+    const split = utils.splitCidr(c24, 26);
+    assert.strictEqual(split.totalSubnets, 4);
+    assert.strictEqual(split.shown[1].cidr, '10.0.1.64/26');
+
+    const c31 = utils.parseCidr('10.0.0.0/31');
+    assert.strictEqual(c31.usableHosts, 2);
+    const c32 = utils.parseCidr('192.168.1.5/32');
+    assert.strictEqual(c32.usableHosts, 1);
+    const c0 = utils.parseCidr('0.0.0.0/0');
+    assert.strictEqual(c0.mask, '0.0.0.0');
+    assert.throws(() => utils.parseCidr('999.0.0.1/24'));
+  });
+
+  await test('10. Ops Utilities: Cron 5-field parser computes next 10 runs cleanly', async () => {
+    const { utils } = createSandbox();
+    const res = utils.parseCron('*/15 9-17 * * 1-5', new Date('2026-12-11T08:00:00'), 10);
+    assert.strictEqual(res.nextRuns.length, 10);
+    assert.strictEqual(res.nextRuns[0].getHours(), 9);
+    assert.strictEqual(res.nextRuns[0].getMinutes(), 0);
+    assert.strictEqual(res.nextRuns[1].getMinutes(), 15);
+    assert.throws(() => utils.parseCron('*/15 * *'));
+  });
+
+  await test('11. Ops Utilities: Strong password generator & 20-item history cap', async () => {
+    const { storage, utils } = createSandbox();
+    const dir = new MockDirectoryHandle('pwd-ops');
+    await storage._mountHandle(dir);
+
+    for (let i = 0; i < 25; i += 1) {
+      const p = utils.generateStrongPassword({
+        length: 24,
+        upper: true,
+        lower: true,
+        digits: true,
+        symbols: true,
+        excludeAmbiguous: true
+      });
+      assert.strictEqual(p.value.length, 24);
+      assert.strictEqual(/[0O1lI]/.test(p.value), false);
+      assert.ok(p.entropyBits > 100);
+      storage.addPasswordHistory(p);
+    }
+    assert.strictEqual(storage.getPasswordHistory().length, 20);
+    storage.clearPasswordHistory();
+    assert.strictEqual(storage.getPasswordHistory().length, 0);
+  });
+
+  await test('12. Ops Utilities: YAML validator passes valid manifests and catches real syntax errors', async () => {
+    const { utils } = createSandbox();
+    const ok = utils.validateYaml('apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  url: https://example.com:8443\n');
+    assert.strictEqual(ok.valid, true);
+    assert.strictEqual(ok.errors.length, 0);
+
+    const bad = utils.validateYaml('root:\n\ttabKey: 1\n  dup: a\n  dup: b\n  port:8080\n  quote: "unterminated\n');
+    assert.strictEqual(bad.valid, false);
+    assert.ok(bad.errors.some((e) => e.message.includes('Tab')));
+    assert.ok(bad.errors.some((e) => e.message.includes('Duplicate key')));
+    assert.ok(bad.errors.some((e) => e.message.includes('Missing space after ":"')));
+    assert.ok(bad.errors.some((e) => e.message.includes('Unterminated double-quoted')));
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);
