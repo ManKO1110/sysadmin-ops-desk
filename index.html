@@ -211,6 +211,7 @@
           this.modules = new Map();
           this.activeModuleId = null;
           this._mountedModules = new Set();
+          this._moduleCleanups = new Map();
           this._pendingRoute = null;
         }
 
@@ -248,12 +249,54 @@
           return Array.from(this.modules.values()).sort((a, b) => a.order - b.order);
         }
 
-        getContext() {
+        getContext(moduleId = null) {
+          const onCleanup = (fn) => {
+            if (!moduleId || typeof fn !== 'function') return;
+            if (!this._moduleCleanups.has(moduleId)) {
+              this._moduleCleanups.set(moduleId, new Set());
+            }
+            this._moduleCleanups.get(moduleId).add(fn);
+          };
           return {
             kernel: this,
             bus: this.bus,
-            storage: this.storage
+            storage: this.storage,
+            onCleanup
           };
+        }
+
+        _renderModuleError(viewEl, moduleId, err) {
+          const msg = err && err.message ? err.message : String(err || 'Unknown module error');
+          console.error(`[AppKernel] Module "${moduleId}" failed:`, err);
+          viewEl.innerHTML = `
+            <div class="card" style="max-width:560px;margin:24px auto">
+              <div class="alert alert-danger" style="margin-bottom:12px">
+                <strong>Module "${this.escapeHtml(moduleId)}" encountered an error:</strong>
+                <div class="mono" style="margin-top:6px;font-size:12px">${this.escapeHtml(msg)}</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" data-retry-module>Retry View</button>
+            </div>
+          `;
+          const retryBtn = viewEl.querySelector('[data-retry-module]');
+          if (retryBtn) {
+            retryBtn.addEventListener('click', () => {
+              this._runModuleCleanup(moduleId);
+              this._mountedModules.delete(moduleId);
+              this.navigate(moduleId);
+            });
+          }
+        }
+
+        _runModuleCleanup(moduleId) {
+          const cleanups = this._moduleCleanups.get(moduleId);
+          if (!cleanups) return;
+          for (const fn of cleanups) {
+            try { fn(); } catch (err) {
+              console.error(`[AppKernel] Cleanup error in "${moduleId}":`, err);
+            }
+          }
+          cleanups.clear();
+          this._moduleCleanups.delete(moduleId);
         }
 
         navigate(moduleId, params = {}) {
@@ -308,17 +351,32 @@
             }
           }
 
-          const ctx = { ...this.getContext(), params };
+          const ctx = { ...this.getContext(moduleId), params };
           if (!this._mountedModules.has(moduleId)) {
             this._mountedModules.add(moduleId);
-            targetMod.mount(viewEl, ctx);
+            try {
+              targetMod.mount(viewEl, ctx);
+            } catch (err) {
+              this._mountedModules.delete(moduleId);
+              this._renderModuleError(viewEl, moduleId, err);
+              return;
+            }
           }
           if (typeof targetMod.onActivate === 'function') {
-            targetMod.onActivate(viewEl, ctx);
+            try {
+              const maybePromise = targetMod.onActivate(viewEl, ctx);
+              if (maybePromise && typeof maybePromise.catch === 'function') {
+                maybePromise.catch((err) => this._renderModuleError(viewEl, moduleId, err));
+              }
+            } catch (err) {
+              this._renderModuleError(viewEl, moduleId, err);
+              return;
+            }
           }
 
           // Close mobile sidebar after navigation
-          document.getElementById('sidebar').classList.remove('open');
+          const sidebarEl = document.getElementById('sidebar');
+          if (sidebarEl) sidebarEl.classList.remove('open');
           this.bus.emit('kernel:navigated', { moduleId, params });
         }
 
@@ -326,12 +384,17 @@
           for (const mod of this.getModules()) {
             const badgeEl = document.querySelector(`[data-nav-badge="${mod.id}"]`);
             if (!badgeEl || typeof mod.getBadge !== 'function') continue;
-            const badge = mod.getBadge(this.getContext());
-            if (badge && badge.text) {
-              badgeEl.textContent = badge.text;
-              badgeEl.className = `nav-badge ${badge.variant || ''}`.trim();
-              badgeEl.classList.remove('hidden');
-            } else {
+            try {
+              const badge = mod.getBadge(this.getContext(mod.id));
+              if (badge && badge.text) {
+                badgeEl.textContent = badge.text;
+                badgeEl.className = `nav-badge ${badge.variant || ''}`.trim();
+                badgeEl.classList.remove('hidden');
+              } else {
+                badgeEl.classList.add('hidden');
+              }
+            } catch (err) {
+              console.error(`[AppKernel] Badge error in "${mod.id}":`, err);
               badgeEl.classList.add('hidden');
             }
           }
@@ -342,11 +405,12 @@
             const mod = this.modules.get(id);
             const el = document.getElementById(`view-${id}`);
             if (mod && typeof mod.onDeactivate === 'function' && el) {
-              try { mod.onDeactivate(el, this.getContext()); } catch (_) {}
+              try { mod.onDeactivate(el, this.getContext(id)); } catch (_) {}
             }
+            this._runModuleCleanup(id);
           }
           const mountRoot = document.getElementById('module-mount');
-          mountRoot.innerHTML = '';
+          if (mountRoot) mountRoot.innerHTML = '';
           this._mountedModules.clear();
           this.activeModuleId = null;
         }

@@ -46,9 +46,9 @@
         }
       };
 
-      ctx.bus.on('tasks:updated', rerenderIfActive);
-      ctx.bus.on('inventory:updated', rerenderIfActive);
-      ctx.bus.on('notes:updated', rerenderIfActive);
+      ctx.onCleanup(ctx.bus.on('tasks:updated', rerenderIfActive));
+      ctx.onCleanup(ctx.bus.on('inventory:updated', rerenderIfActive));
+      ctx.onCleanup(ctx.bus.on('notes:updated', rerenderIfActive));
     },
 
     onActivate(container, ctx) {

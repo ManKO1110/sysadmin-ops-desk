@@ -62,12 +62,12 @@
       this._ctx = ctx;
       this._filters = { search: '', env: 'ALL', expiringOnly: false };
 
-      ctx.bus.on('inventory:updated', () => {
+      ctx.onCleanup(ctx.bus.on('inventory:updated', () => {
         if (ctx.kernel.activeModuleId === MODULE_ID && ctx.storage.isConnected()) {
           this.refreshEnvFilterOptions();
           this.renderTable();
         }
-      });
+      }));
     },
 
     onActivate(container, ctx) {

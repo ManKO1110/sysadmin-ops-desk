@@ -63,11 +63,21 @@
 
     _normalizeData(raw) {
       const defaults = this._createDefaultData();
-      const parsed = raw && typeof raw === 'object' ? raw : {};
-      const inventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
+      const parsed = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+      const rawTasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+      const rawInventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
       const rawEnvs = Array.isArray(parsed.settings?.environments) && parsed.settings.environments.length
         ? parsed.settings.environments
         : defaults.settings.environments;
+
+      const normalizedTasks = rawTasks
+        .filter((t) => t && typeof t === 'object' && !Array.isArray(t))
+        .map((t) => this._normalizeTask(t));
+
+      const normalizedInventory = rawInventory
+        .filter((h) => h && typeof h === 'object' && !Array.isArray(h))
+        .map((h) => this._normalizeHost(h, parsed.settings));
+
       const envSet = [];
       const seen = new Set();
       const pushEnv = (name) => {
@@ -80,26 +90,83 @@
         }
       };
       rawEnvs.forEach(pushEnv);
-      inventory.forEach((h) => pushEnv(h?.environment));
+      normalizedInventory.forEach((h) => pushEnv(h.environment));
       if (envSet.length === 0) defaults.settings.environments.forEach(pushEnv);
 
       return {
+        // Preserve unknown future top-level keys for forward/backward version safety
+        ...parsed,
         meta: {
           ...defaults.meta,
-          ...(parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : {}),
+          ...(parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta) ? parsed.meta : {}),
           schemaVersion: SCHEMA_VERSION,
           appVersion: this.kernel ? this.kernel.version : '1.0.1'
         },
         settings: {
           ...defaults.settings,
-          ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),
+          ...(parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings) ? parsed.settings : {}),
+          expiryWarningDays: Number(parsed.settings?.expiryWarningDays) > 0
+            ? Number(parsed.settings.expiryWarningDays)
+            : defaults.settings.expiryWarningDays,
+          defaultSshPort: this._normalizePort(parsed.settings?.defaultSshPort, defaults.settings.defaultSshPort),
+          defaultSshUser: String(parsed.settings?.defaultSshUser || defaults.settings.defaultSshUser).trim() || 'root',
           environments: envSet
         },
-        tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
-        inventory: inventory.map((h) => ({
-          ...h,
-          tags: this._normalizeTags(h?.tags)
-        }))
+        tasks: normalizedTasks,
+        inventory: normalizedInventory
+      };
+    }
+
+    _normalizePort(portVal, fallback = 22) {
+      const n = Number(portVal);
+      if (Number.isInteger(n) && n >= 1 && n <= 65535) return n;
+      return fallback;
+    }
+
+    _normalizeTask(raw) {
+      const now = new Date().toISOString();
+      const statusRaw = String(raw.status || 'todo').trim().toLowerCase();
+      let status = 'todo';
+      if (statusRaw === 'in-progress' || statusRaw === 'in_progress' || statusRaw === 'inprogress' || statusRaw === 'doing') {
+        status = 'in-progress';
+      } else if (statusRaw === 'done' || statusRaw === 'complete' || statusRaw === 'completed') {
+        status = 'done';
+      }
+      const prioRaw = String(raw.priority || 'P3').trim().toUpperCase();
+      const priority = ['P1', 'P2', 'P3', 'P4'].includes(prioRaw) ? prioRaw : 'P3';
+
+      return {
+        ...raw,
+        id: String(raw.id || '').trim() || (this.kernel ? this.kernel.uid('tsk') : `tsk_${Date.now().toString(36)}`),
+        title: String(raw.title ?? 'Untitled Task'),
+        description: String(raw.description ?? ''),
+        status,
+        priority,
+        hostname: String(raw.hostname ?? ''),
+        dueDate: String(raw.dueDate ?? ''),
+        createdAt: raw.createdAt || now,
+        updatedAt: raw.updatedAt || now
+      };
+    }
+
+    _normalizeHost(raw, settingsObj = null) {
+      const now = new Date().toISOString();
+      const defaultPort = this._normalizePort(settingsObj?.defaultSshPort, 22);
+      const defaultUser = String(settingsObj?.defaultSshUser || 'root').trim() || 'root';
+      return {
+        ...raw,
+        id: String(raw.id || '').trim() || (this.kernel ? this.kernel.uid('srv') : `srv_${Date.now().toString(36)}`),
+        hostname: String(raw.hostname ?? 'unnamed-host'),
+        ip: String(raw.ip ?? ''),
+        sshUser: String(raw.sshUser || defaultUser).trim() || defaultUser,
+        sshPort: this._normalizePort(raw.sshPort, defaultPort),
+        osModel: String(raw.osModel ?? ''),
+        environment: String(raw.environment || 'Prod').trim() || 'Prod',
+        tags: this._normalizeTags(raw.tags),
+        expiryDate: String(raw.expiryDate ?? ''),
+        notes: String(raw.notes ?? ''),
+        createdAt: raw.createdAt || now,
+        updatedAt: raw.updatedAt || now
       };
     }
 
@@ -184,13 +251,31 @@
         this._data = this._createDefaultData();
         await this._writeDataFile();
       } else {
-        let parsed;
+        let parsed = null;
         try {
           parsed = JSON.parse(text);
         } catch (err) {
-          throw new Error(`Invalid JSON in data.json: ${err.message}`);
+          // Non-destructive recovery: back up corrupt file and reinitialize defaults so workspace still opens
+          const backupName = `data.json.corrupt_${Date.now()}.bak`;
+          try {
+            const bakHandle = await dirHandle.getFileHandle(backupName, { create: true });
+            const bakWritable = await bakHandle.createWritable();
+            await bakWritable.write(text);
+            await bakWritable.close();
+          } catch (_) {}
+          this._data = this._createDefaultData();
+          await this._writeDataFile();
+          if (this.kernel && typeof this.kernel.toast === 'function') {
+            this.kernel.toast(
+              `data.json was corrupted; backed up to ${backupName} and reinitialized safely.`,
+              'warning',
+              6000
+            );
+          }
         }
-        this._data = this._normalizeData(parsed);
+        if (parsed !== null) {
+          this._data = this._normalizeData(parsed);
+        }
       }
 
       this.bus.emit('workspace:connected', {
@@ -443,23 +528,31 @@
       const notes = [];
 
       const walk = async (dirHandle, prefix) => {
-        for await (const [name, handle] of dirHandle.entries()) {
-          if (name.startsWith('.')) continue;
-          const relPath = prefix ? `${prefix}/${name}` : name;
-          if (handle.kind === 'directory') {
-            folders.push(relPath);
-            await walk(handle, relPath);
-          } else if (handle.kind === 'file' && name.toLowerCase().endsWith('.md')) {
-            const file = await handle.getFile();
-            notes.push({
-              path: relPath,
-              filename: relPath,
-              name,
-              folder: prefix,
-              size: file.size,
-              lastModified: file.lastModified
-            });
+        try {
+          for await (const [name, handle] of dirHandle.entries()) {
+            if (name.startsWith('.')) continue;
+            const relPath = prefix ? `${prefix}/${name}` : name;
+            try {
+              if (handle.kind === 'directory') {
+                folders.push(relPath);
+                await walk(handle, relPath);
+              } else if (handle.kind === 'file' && name.toLowerCase().endsWith('.md')) {
+                const file = await handle.getFile();
+                notes.push({
+                  path: relPath,
+                  filename: relPath,
+                  name,
+                  folder: prefix,
+                  size: file.size,
+                  lastModified: file.lastModified
+                });
+              }
+            } catch (entryErr) {
+              console.warn(`[LocalStorageService] Skipped unreadable entry "${relPath}":`, entryErr);
+            }
           }
+        } catch (dirErr) {
+          console.warn(`[LocalStorageService] Skipped unreadable directory "${prefix || 'notes/'}":`, dirErr);
         }
       };
 

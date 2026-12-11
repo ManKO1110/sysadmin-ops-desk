@@ -30,11 +30,11 @@
       this._filters = { search: '', priority: 'ALL' };
       this._draggedTaskId = null;
 
-      ctx.bus.on('tasks:updated', () => {
+      ctx.onCleanup(ctx.bus.on('tasks:updated', () => {
         if (ctx.kernel.activeModuleId === MODULE_ID && ctx.storage.isConnected()) {
           this.renderBoard();
         }
-      });
+      }));
     },
 
     onActivate(container, ctx) {

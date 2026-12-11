@@ -345,6 +345,15 @@
         }
       };
       document.addEventListener('mousedown', this._onDocMouseDown);
+      ctx.onCleanup(() => {
+        document.removeEventListener('mousedown', this._onDocMouseDown);
+        if (this._saveTimer) {
+          clearTimeout(this._saveTimer);
+          this._saveTimer = null;
+        }
+        this.closePopover();
+        this.hideFormatBar();
+      });
     },
 
     async onActivate(container, ctx) {
@@ -369,7 +378,9 @@
     onDeactivate() {
       this.closePopover();
       this.hideFormatBar();
-      this.flushEditorSave();
+      Promise.resolve(this.flushEditorSave()).catch((err) => {
+        console.warn('[Notes] Save on deactivate failed:', err);
+      });
       if (this._ctx && this._ctx.storage) {
         this._ctx.storage.revokeAssetUrls();
       }
@@ -865,6 +876,16 @@
         this._activeFilename = filename;
         this._dirty = false;
         this._focusedBlockId = null;
+
+        // Auto-expand parent folders so active nested note is visible in the tree
+        if (filename.includes('/')) {
+          const parts = filename.split('/').slice(0, -1);
+          let acc = '';
+          for (const seg of parts) {
+            acc = acc ? `${acc}/${seg}` : seg;
+            this._collapsedFolders.delete(acc);
+          }
+        }
 
         const parsed = parseMarkdownToDocument(content);
         this._pageTitle = parsed.pageTitle;
