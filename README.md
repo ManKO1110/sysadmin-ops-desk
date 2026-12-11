@@ -7,14 +7,16 @@ Zero-dependency, local-first, 100% portable SysAdmin personal workspace web app 
 - **Liquid Glass Material UI (Dark & Light)**: Native CSS3 translucent surfaces, specular rim highlights, and bounded `backdrop-filter` chrome with automatic `prefers-reduced-transparency` and `prefers-reduced-motion` accessibility fallbacks.
 - **Portable File-Based Persistence (File System Access API)**: Mount any local directory to auto-initialize:
   - `data.json`: Tasks, IT inventory, settings, and schema metadata (`rev` tracking + debounced auto-save).
-  - `notes/`: Individual Markdown (`.md`) runbooks.
+  - `notes/`: Individual Markdown (`.md`) runbooks and folders.
+  - `snippets/`: Tagged code snippets and commands (`snippets/*.md` with frontmatter).
   - `assets/`: Clipboard-pasted PNG/JPEG/WebP/GIF images (`img_YYYYMMDD_HHMMSS.png`) referenced via strict POSIX relative paths (`assets/...`).
 - **Modular Micro-Kernel**: `EventBus` + `AppKernel.registerModule(...)` decouples `LocalStorageService` from UI views. Drop a new `.js` file into `js/` and register it to add tools.
 - **Modules**:
   - `js/dashboard.js`: Task KPIs, 30-day warranty/cert expiry alerts, quick-launch SSH hosts, recent notes.
   - `js/tasks.js`: 3-column Kanban (`Todo`, `In Progress`, `Done`) with `P1`–`P4` priorities, linked host tags, due dates, and drag-and-drop.
-  - `js/inventory.js`: Filterable IT asset table with one-click `ssh://user@ip:port` launcher, `Copy SSH` command, and CSV export.
-  - `js/notes.js`: Split-pane Markdown editor & live previewer, `Ctrl+V` clipboard image capture to `assets/`, ObjectURL lifecycle cleanup, and fenced code block copy buttons.
+  - `js/inventory.js`: Filterable IT asset table with custom environments, host tags, one-click `ssh://user@ip:port` launcher, `Copy SSH` command, and CSV export.
+  - `js/notes.js`: Notion-style Markdown block editor with folder tree view, drag-and-drop file move, `Ctrl+V` clipboard image capture to `assets/`, ObjectURL lifecycle cleanup, and code block copy buttons.
+  - `js/snippets.js`: Tagged code snippets & commands library (`snippets/*.md`) with language/tag/keyword filtering and verbatim one-click copy.
 
 ## Quick Start
 Open `index.html` directly in a Chromium-based browser (Chrome, Edge, Brave) from a local drive (`file:///.../index.html`), **or** serve it locally:

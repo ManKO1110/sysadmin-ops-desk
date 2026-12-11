@@ -1,0 +1,111 @@
+# SysAdmin Ops Desk — Project Handoff Guide
+
+**Version:** `v1.0.2`  
+**Repository:** `https://github.com/ManKO1110/sysadmin-ops-desk.git` (branch `master`, tag `v1.0.2`)  
+**Stack:** Pure HTML5, CSS3, Vanilla JavaScript (ES6+) — **zero backend, zero npm/build steps, zero external CDN dependencies (100% offline)**.
+
+---
+
+## 1. Project Goal & Hard Constraints
+Anyone maintaining or extending this project must preserve these core rules:
+1. **Zero-Build & 100% Offline**: No Node backend, no Webpack/Vite/React, no external CDN fonts/icons/libraries. Scripts are loaded via classic `<script defer src="js/...">` (not ES modules) so the app works both when opening `index.html` directly from local disk (`file:///.../index.html`) and via `python -m http.server 8080`.
+2. **100% Portable File-Based Workspace (File System Access API)**:
+   - Uses `window.showDirectoryPicker({ mode: 'readwrite' })` (requires Chromium-based browser: Chrome, Edge, or Brave on a local drive or `localhost`/HTTPS).
+   - Auto-initializes inside any user-chosen folder:
+     - `data.json` — Structured data (`meta`, `settings`, `tasks`, `inventory`) with serialized debounced auto-save.
+     - `notes/` — Portable Markdown (`.md`) files and nested subdirectories.
+     - `assets/` — Clipboard-pasted images (`img_YYYYMMDD_HHMMSS.png`).
+3. **Strict POSIX Relative Paths & No Base64**:
+   - Never store Base64 images or OS-specific absolute paths (`C:\...`) in Markdown.
+   - Always save pasted blobs to `assets/` and insert `assets/img_YYYYMMDD_HHMMSS.png`.
+   - Resolve images dynamically via `FileHandle` + `URL.createObjectURL()` and call `StorageService.revokeAssetUrls()` on note switch / module deactivate / workspace switch.
+4. **Workspace Data Privacy**:
+   - Personal `workspace/` folders are ignored via `.gitignore` and must never be committed to Git.
+
+---
+
+## 2. File & Architecture Map
+
+| File | Responsibility |
+| --- | --- |
+| `index.html` | App shell, top status/sync bar, collapsible `MODULES` sidebar, Dark/Light Glass theme toggle, modal/toast helpers, `EventBus`, and `AppKernel` micro-kernel (with module error boundaries and `ctx.onCleanup` lifecycle). |
+| `style.css` | Dark Glass / Light Glass theme CSS variables (`:root` and `:root[data-theme="light"]`), responsive layout, Kanban, Inventory table, collapsible sidebar, and Notion-style block editor + folder tree styling. |
+| `js/storage.js` | `LocalStorageService`: `showDirectoryPicker`, IndexedDB last-handle reconnect, `data.json` read/write + debounced serialized write queue, schema normalization & corrupt JSON backup recovery, recursive `notes/` folder/file CRUD (`listNotesTree`, `createFolder`, `deleteFolder`, `moveNote`), `assets/` blob writing, and ObjectURL caching/revocation. |
+| `js/dashboard.js` | Overview KPIs (P1/Urgent, In Progress, Done, Inventory + 30-day expiry count), dynamic environment breakdown, expiring warranty/cert alerts, quick-launch SSH hosts, recent notes, and first-run `Load Sample Ops Data` action. |
+| `js/tasks.js` | 3-column Kanban board (`Todo`, `In Progress`, `Done`), `P1`–`P4` priorities, linked hostname tags (jump to Inventory), due dates with overdue alerts, drag-and-drop + quick move buttons. |
+| `js/inventory.js` | Filterable/searchable IT asset table (`Hostname`, `IP Address`, `SSH User`, `SSH Port`, `OS / Model`, `Environment`, `Tags`, `Expiry Date`, `SSH & Actions`), custom environments (`+ Env`), clickable `#tag` chips & tag search, hidden `Notes` column (kept in modal + CSV export), one-click `ssh://user@ip:port` launcher, `Copy SSH`, and RFC-4180 CSV export. |
+| `js/notes.js` | Notion-style block Markdown editor (`Blocks` / `Raw .md` toggle), collapsible `notes/` folder tree view, drag-and-drop & `Move` modal for moving `.md` files across folders, `/` slash command menu, live Markdown shortcuts (`#`, `##`, `###`, `-`, `1.`, `[]`, `>`, `---`, ```` ``` ````), drag-reorder blocks, editable pipe tables, code blocks with language selector & `Copy` button, and `Ctrl+V` clipboard image capture to `assets/`. |
+| `js/snippets.js` | Snippets & Commands module backed by `snippets/*.md` with frontmatter, tag filter bar with usage counts, language/keyword/tag search, and verbatim one-click clipboard copy. |
+| `tests/smoke-test.js` | Zero-dependency Node regression test suite (8 automated checks covering syntax, fresh workspace init, legacy `v1.0.0` normalization, future `v2.0.0` field preservation, corrupt JSON backup recovery, nested notes tree/move + unreadable file handling, ObjectURL cleanup, and snippets frontmatter CRUD/resilience). |
+| `docs/designs/liquid-glass-ui.md` | UI design document for the Liquid Glass theme. |
+
+---
+
+## 3. Micro-Kernel Contract (How to Add New Modules)
+To add a new SysAdmin tool (e.g., Subnet Calculator, SSL Checker):
+1. Create a single file `js/my-tool.js` wrapped in an IIFE `(() => { 'use strict'; ... })();`.
+2. Add `<script defer src="js/my-tool.js"></script>` at the bottom of `index.html`.
+3. Register with `window.AppKernel.registerModule(...)`:
+   ```js
+   window.AppKernel.registerModule({
+     id: 'my-tool',
+     title: 'My Tool',
+     order: 50,
+     icon: '<svg ...></svg>',
+     mount(container, ctx) {
+       // Always wrap EventBus or document listeners in ctx.onCleanup(...)
+       // so switching workspaces never leaks listeners:
+       ctx.onCleanup(ctx.bus.on('data:changed', () => { /* ... */ }));
+     },
+     onActivate(container, ctx) { /* render view */ },
+     onDeactivate(container, ctx) { /* pause timers / revoke URLs */ },
+     getBadge(ctx) { return null; } // optional: { text: '3', variant: 'danger' | 'warning' }
+   });
+   ```
+
+### Core `EventBus` Events
+- `workspace:connected` — `{ name, handle, data }`
+- `storage:saving` — `{ reason, timestamp }`
+- `storage:saved` — `{ timestamp, meta }`
+- `storage:error` — `{ error, context }`
+- `tasks:updated`, `inventory:updated`, `notes:updated`, `data:changed`
+- `ui:theme-changed` — `{ theme: 'dark' | 'light' }`
+- `ui:sidebar-toggled` — `{ collapsed: boolean }`
+
+---
+
+## 4. Development & Verification Workflow
+
+### Run Locally
+- **Direct file open:** Double-click `index.html` in Chrome, Edge, or Brave from a local drive (`C:\...`, not a network UNC share).
+- **Or static HTTP server:**
+  ```bash
+  python -m http.server 8080
+  ```
+  Then open `http://localhost:8080`.
+
+### Mandatory Verification Before Every Commit / Release
+Run the automated smoke test suite (requires only Node.js, zero packages):
+```bash
+node tests/smoke-test.js
+```
+Expected result: `All 7 smoke tests passed.`
+
+### Version Bump Checklist
+When releasing a new version (e.g. `v1.0.2`):
+1. Update `APP_VERSION` and `#app-version-pill` in `index.html`.
+2. Update the fallback `appVersion` in `js/storage.js`.
+3. Keep `js/storage.js` `_normalizeData()` backwards- and forwards-compatible (never strip unknown top-level or per-record keys).
+4. Run `node tests/smoke-test.js`.
+5. Commit, tag (`git tag -a v1.0.2 -m "Release v1.0.2"`), and push (`git push origin master --tags`).
+
+---
+
+## 5. Commit History (What Has Been Built)
+- `f74f7cb` — Initial `v1.0.0` micro-kernel workspace (`index.html`, `style.css`, `storage`, `dashboard`, `tasks`, `inventory`, `notes`).
+- `2b8f900` — Rewrote Markdown Notes into a Notion-style block editor with `/` commands, Markdown shortcuts, editable tables, and `Raw .md` toggle.
+- `752864a` — Added collapsible/expandable `MODULES` sidebar and Dark/Light theme toggle.
+- `e971f65` — Hardened `file://` direct-open compatibility (`history.replaceState` fallback).
+- `d74b025` (`v1.0.1`) — Added custom Inventory environments, host tags + tag search, hid `Notes` column from table, and added Notes folder tree view + drag-and-drop / modal file moving.
+- `cb5d8e1` — Applied Liquid Glass UI theme and added `docs/designs/liquid-glass-ui.md`.
+- `82fb2b1` — Added `AppKernel` module error boundaries, `ctx.onCleanup` listener disposal, schema normalization + corrupt `data.json` backup recovery, unreadable-note resilience, and `tests/smoke-test.js`.

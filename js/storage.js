@@ -19,6 +19,7 @@
 
       this.rootHandle = null;
       this.notesHandle = null;
+      this.snippetsHandle = null;
       this.assetsHandle = null;
       this.dataFileHandle = null;
 
@@ -33,7 +34,7 @@
     }
 
     isConnected() {
-      return Boolean(this.rootHandle && this.notesHandle && this.assetsHandle && this.dataFileHandle);
+      return Boolean(this.rootHandle && this.notesHandle && this.snippetsHandle && this.assetsHandle && this.dataFileHandle);
     }
 
     getWorkspaceName() {
@@ -45,7 +46,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.1',
+          appVersion: this.kernel ? this.kernel.version : '1.0.2',
           createdAt: now,
           updatedAt: now,
           revision: 1
@@ -100,7 +101,7 @@
           ...defaults.meta,
           ...(parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta) ? parsed.meta : {}),
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.1'
+          appVersion: this.kernel ? this.kernel.version : '1.0.2'
         },
         settings: {
           ...defaults.settings,
@@ -241,6 +242,7 @@
 
       this.rootHandle = dirHandle;
       this.notesHandle = await dirHandle.getDirectoryHandle('notes', { create: true });
+      this.snippetsHandle = await dirHandle.getDirectoryHandle('snippets', { create: true });
       this.assetsHandle = await dirHandle.getDirectoryHandle('assets', { create: true });
       this.dataFileHandle = await dirHandle.getFileHandle('data.json', { create: true });
 
@@ -682,6 +684,238 @@
         await dir.removeEntry(name);
       });
       this.bus.emit('notes:updated', { deleted: safePath });
+    }
+
+    // ------------------------------------------------------------------------
+    // Code Snippets & Commands CRUD (snippets/*.md with frontmatter)
+    // ------------------------------------------------------------------------
+
+    _slugifySnippetFilename(title) {
+      const base = String(title || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64);
+      return `${base || `snippet-${Date.now().toString(36)}`}.md`;
+    }
+
+    _quoteFrontmatterValue(val) {
+      const str = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+      if (!str) return '""';
+      if (/^[\w.\-/ ]+$/.test(str) && !/^(true|false|null|~)$/i.test(str)) {
+        return str;
+      }
+      return JSON.stringify(str);
+    }
+
+    _unquoteFrontmatterValue(raw) {
+      const s = String(raw ?? '').trim();
+      if (!s) return '';
+      if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+        if (s.startsWith('"')) {
+          try { return JSON.parse(s); } catch (_) { return s.slice(1, -1); }
+        }
+        return s.slice(1, -1);
+      }
+      return s;
+    }
+
+    _serializeSnippetMarkdown(snippet) {
+      const code = String(snippet.code ?? '').replace(/\r\n?/g, '\n');
+      const lang = String(snippet.language || 'bash').trim().replace(/[^a-zA-Z0-9_-]/g, '') || 'text';
+      const tags = this._normalizeTags(snippet.tags);
+
+      // Pick a fence length strictly longer than any backtick run inside code
+      let maxRun = 0;
+      const runs = code.match(/`+/g);
+      if (runs) {
+        for (const r of runs) {
+          if (r.length > maxRun) maxRun = r.length;
+        }
+      }
+      const fence = '`'.repeat(Math.max(3, maxRun + 1));
+
+      const tagsYaml = tags.length
+        ? `[${tags.map((t) => this._quoteFrontmatterValue(t)).join(', ')}]`
+        : '[]';
+
+      const lines = [
+        '---',
+        `id: ${this._quoteFrontmatterValue(snippet.id)}`,
+        `title: ${this._quoteFrontmatterValue(snippet.title || 'Untitled Snippet')}`,
+        `language: ${this._quoteFrontmatterValue(lang)}`,
+        `tags: ${tagsYaml}`,
+        `description: ${this._quoteFrontmatterValue(snippet.description || '')}`,
+        `createdAt: ${this._quoteFrontmatterValue(snippet.createdAt || new Date().toISOString())}`,
+        `updatedAt: ${this._quoteFrontmatterValue(snippet.updatedAt || new Date().toISOString())}`,
+        '---',
+        '',
+        `${fence}${lang}`,
+        code,
+        fence,
+        ''
+      ];
+      return lines.join('\n');
+    }
+
+    _parseSnippetMarkdown(filename, rawText, lastModified = Date.now()) {
+      const text = String(rawText ?? '').replace(/\r\n?/g, '\n');
+      const fallbackTitle = String(filename || 'snippet.md').replace(/\.md$/i, '');
+      const meta = {};
+      let body = text;
+
+      if (text.startsWith('---\n')) {
+        const endIdx = text.indexOf('\n---\n', 4);
+        const endAtEof = endIdx < 0 && text.endsWith('\n---') ? text.length - 4 : -1;
+        const closePos = endIdx >= 0 ? endIdx : endAtEof;
+        if (closePos >= 4) {
+          const fmText = text.slice(4, closePos);
+          body = endIdx >= 0 ? text.slice(endIdx + 5) : '';
+          for (const line of fmText.split('\n')) {
+            const sep = line.indexOf(':');
+            if (sep <= 0) continue;
+            const key = line.slice(0, sep).trim();
+            const val = line.slice(sep + 1).trim();
+            if (key === 'tags') {
+              if (val.startsWith('[') && val.endsWith(']')) {
+                const inner = val.slice(1, -1).trim();
+                if (!inner) {
+                  meta.tags = [];
+                } else {
+                  meta.tags = inner.split(',').map((t) => this._unquoteFrontmatterValue(t));
+                }
+              } else {
+                meta.tags = val.split(',').map((t) => this._unquoteFrontmatterValue(t));
+              }
+            } else {
+              meta[key] = this._unquoteFrontmatterValue(val);
+            }
+          }
+        }
+      }
+
+      const trimmedBody = body.trim();
+      let code = trimmedBody;
+      let fenceLang = '';
+      const openMatch = trimmedBody.match(/^(`{3,})([a-zA-Z0-9_-]*)\n([\s\S]*)$/);
+      if (openMatch) {
+        const fence = openMatch[1];
+        fenceLang = openMatch[2] || '';
+        const rest = openMatch[3];
+        const closeRe = new RegExp(`\\n${fence}\\s*$`);
+        if (closeRe.test(rest)) {
+          code = rest.replace(closeRe, '');
+        } else if (rest.trim() === fence) {
+          code = '';
+        }
+      }
+
+      const isoMod = new Date(lastModified).toISOString();
+      return {
+        id: meta.id || filename,
+        filename,
+        title: meta.title || fallbackTitle,
+        language: meta.language || fenceLang || 'text',
+        tags: this._normalizeTags(meta.tags),
+        description: meta.description || '',
+        code,
+        createdAt: meta.createdAt || isoMod,
+        updatedAt: meta.updatedAt || isoMod,
+        lastModified
+      };
+    }
+
+    async listSnippets() {
+      if (!this.isConnected()) return [];
+      const items = [];
+      try {
+        for await (const [name, handle] of this.snippetsHandle.entries()) {
+          if (name.startsWith('.') || handle.kind !== 'file' || !name.toLowerCase().endsWith('.md')) {
+            continue;
+          }
+          try {
+            const file = await handle.getFile();
+            const text = await file.text();
+            items.push(this._parseSnippetMarkdown(name, text, file.lastModified));
+          } catch (entryErr) {
+            console.warn(`[LocalStorageService] Skipped unreadable snippet "${name}":`, entryErr);
+          }
+        }
+      } catch (dirErr) {
+        console.warn('[LocalStorageService] Failed reading snippets/ directory:', dirErr);
+      }
+      items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '') || a.title.localeCompare(b.title));
+      return items;
+    }
+
+    async _generateUniqueSnippetFilename(title) {
+      const baseSlug = this._slugifySnippetFilename(title).replace(/\.md$/i, '');
+      let candidate = `${baseSlug}.md`;
+      let counter = 1;
+      while (true) {
+        try {
+          await this.snippetsHandle.getFileHandle(candidate);
+          candidate = `${baseSlug}-${counter}.md`;
+          counter += 1;
+        } catch (err) {
+          if (err.name === 'NotFoundError') return candidate;
+          throw err;
+        }
+      }
+    }
+
+    async saveSnippet(snippetInput) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const now = new Date().toISOString();
+      const isExisting = Boolean(snippetInput.filename);
+      const filename = isExisting
+        ? this._sanitizeSegment(snippetInput.filename).replace(/(\.md)?$/i, '.md')
+        : await this._generateUniqueSnippetFilename(snippetInput.title);
+
+      const record = {
+        id: snippetInput.id || (this.kernel ? this.kernel.uid('snp') : `snp_${Date.now().toString(36)}`),
+        filename,
+        title: String(snippetInput.title || 'Untitled Snippet').trim() || 'Untitled Snippet',
+        language: String(snippetInput.language || 'bash').trim() || 'bash',
+        tags: this._normalizeTags(snippetInput.tags),
+        description: String(snippetInput.description || '').trim(),
+        code: String(snippetInput.code ?? ''),
+        createdAt: snippetInput.createdAt || now,
+        updatedAt: now
+      };
+
+      const serialized = this._serializeSnippetMarkdown(record);
+
+      await this._enqueueWrite(async () => {
+        this.bus.emit('storage:saving', { reason: 'snippet', timestamp: Date.now() });
+        try {
+          const handle = await this.snippetsHandle.getFileHandle(filename, { create: true });
+          const writable = await handle.createWritable();
+          await writable.write(serialized);
+          await writable.close();
+          this.bus.emit('storage:saved', {
+            timestamp: Date.now(),
+            meta: { ...this._data.meta }
+          });
+          this.bus.emit('snippets:updated', { filename, id: record.id });
+        } catch (err) {
+          this.bus.emit('storage:error', { error: err, context: `snippets/${filename}` });
+          throw err;
+        }
+      });
+
+      return record;
+    }
+
+    async deleteSnippet(filename) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const safeName = this._sanitizeSegment(filename);
+      if (!safeName) throw new Error('Invalid snippet filename.');
+      await this._enqueueWrite(async () => {
+        await this.snippetsHandle.removeEntry(safeName);
+      });
+      this.bus.emit('snippets:updated', { deleted: safeName });
     }
 
     // ------------------------------------------------------------------------

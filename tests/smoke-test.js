@@ -105,7 +105,7 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.1',
+    version: '1.0.2',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
     setStorageService(svc) { this.storage = svc; }
@@ -173,6 +173,7 @@ async function runTests() {
     assert.deepStrictEqual(Array.from(storage.getEnvironments()), ['Prod', 'UAT', 'Dev', 'Infra']);
     assert.ok(dir._entries.has('data.json'));
     assert.ok(dir._entries.has('notes'));
+    assert.ok(dir._entries.has('snippets'));
     assert.ok(dir._entries.has('assets'));
   });
 
@@ -285,6 +286,50 @@ async function runTests() {
     assert.ok(url && url.startsWith('blob:'));
     storage.revokeAssetUrls();
     assert.strictEqual(revokedUrls.length, 1);
+  });
+
+  await test('8. Snippets frontmatter CRUD handles backticks, --- lines, {{vars}}, malformed & unreadable files', async () => {
+    const { storage } = createSandbox();
+    const dir = new MockDirectoryHandle('snippets-ops');
+    await storage._mountHandle(dir);
+
+    const trickyCode = "docker ps --format '{{.Names}}'\n---\n```nested```\necho done";
+    const saved = await storage.saveSnippet({
+      title: 'Docker Names: List & Check',
+      language: 'bash',
+      tags: 'docker, #containers, ops',
+      description: 'List running container names: quick check',
+      code: trickyCode
+    });
+    assert.strictEqual(saved.filename, 'docker-names-list-check.md');
+    assert.deepStrictEqual(Array.from(saved.tags), ['docker', 'containers', 'ops']);
+
+    // Hand-edited snippet without frontmatter
+    const rawHandle = await storage.snippetsHandle.getFileHandle('manual-note.md', { create: true });
+    const rw = await rawHandle.createWritable();
+    await rw.write('journalctl -u nginx -n 50 --no-pager');
+    await rw.close();
+
+    // Unreadable snippet file should be skipped safely
+    const brokenHandle = await storage.snippetsHandle.getFileHandle('broken.md', { create: true });
+    brokenHandle._broken = true;
+
+    const list = await storage.listSnippets();
+    assert.strictEqual(list.length, 2);
+    const parsedDocker = list.find((s) => s.filename === 'docker-names-list-check.md');
+    assert.ok(parsedDocker);
+    assert.strictEqual(parsedDocker.title, 'Docker Names: List & Check');
+    assert.strictEqual(parsedDocker.code, trickyCode);
+    assert.deepStrictEqual(Array.from(parsedDocker.tags), ['docker', 'containers', 'ops']);
+
+    const parsedManual = list.find((s) => s.filename === 'manual-note.md');
+    assert.ok(parsedManual);
+    assert.strictEqual(parsedManual.title, 'manual-note');
+    assert.strictEqual(parsedManual.code, 'journalctl -u nginx -n 50 --no-pager');
+
+    await storage.deleteSnippet('manual-note.md');
+    const afterDelete = await storage.listSnippets();
+    assert.strictEqual(afterDelete.length, 1);
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);
