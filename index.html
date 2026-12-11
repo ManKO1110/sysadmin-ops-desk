@@ -27,7 +27,7 @@
         <div class="brand">
           <span class="brand-glyph" aria-hidden="true">&gt;_</span>
           <span class="brand-name">SysAdmin Ops Desk</span>
-          <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.3</span>
+          <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.4</span>
         </div>
       </div>
 
@@ -40,6 +40,9 @@
           <span id="save-status-icon" class="save-dot"></span>
           <span id="save-status-text">Standby</span>
         </div>
+        <button id="vault-status-btn" class="btn btn-xs hidden" type="button" title="Encrypted password vault status">
+          Vault
+        </button>
       </div>
 
       <div class="topbar-right">
@@ -149,7 +152,7 @@
     (() => {
       'use strict';
 
-      const APP_VERSION = '1.0.3';
+      const APP_VERSION = '1.0.4';
 
       /**
        * Lightweight decoupled EventBus for inter-module communication.
@@ -522,6 +525,178 @@
           }
           return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         }
+
+        openVaultModal(onUnlocked = null) {
+          if (!this.storage || !this.storage.isConnected()) return;
+          if (!this.storage.isVaultSupported()) {
+            this.toast('Web Crypto API (crypto.subtle) is unavailable in this browser context.', 'error', 5000);
+            return;
+          }
+
+          const enabled = this.storage.isVaultEnabled();
+          const unlocked = this.storage.isVaultUnlocked();
+
+          // If already enabled & unlocked and no callback needed, show Vault Management dialog
+          if (enabled && unlocked && !onUnlocked) {
+            const box = document.createElement('div');
+            box.innerHTML = `
+              <p class="muted" style="margin:0 0 14px">
+                The encrypted password vault is <strong>unlocked</strong> (AES-GCM-256 / PBKDF2-SHA256).
+                It protects host passwords and generated password history and auto-locks after 15 minutes of inactivity.
+              </p>
+              <div class="form-actions" style="justify-content:space-between">
+                <button type="button" class="btn btn-secondary" id="vault-change-pwd-btn">Change Master Password</button>
+                <div style="display:flex;gap:8px">
+                  <button type="button" class="btn btn-secondary" id="vault-close-btn">Close</button>
+                  <button type="button" class="btn btn-danger" id="vault-lock-now-btn">Lock Vault Now</button>
+                </div>
+              </div>
+            `;
+            box.querySelector('#vault-close-btn').addEventListener('click', () => this.closeModal());
+            box.querySelector('#vault-lock-now-btn').addEventListener('click', () => {
+              this.storage.lockVault('manual');
+              this.closeModal();
+              this.toast('Vault locked', 'info');
+            });
+            box.querySelector('#vault-change-pwd-btn').addEventListener('click', () => {
+              this.openChangeVaultPasswordModal();
+            });
+            this.openModal('Password Vault (Unlocked)', box);
+            return;
+          }
+
+          if (enabled && unlocked && typeof onUnlocked === 'function') {
+            onUnlocked();
+            return;
+          }
+
+          const form = document.createElement('form');
+          if (!enabled) {
+            form.innerHTML = `
+              <div class="alert" style="margin-bottom:12px">
+                <strong>Offline Encryption Warning:</strong> Host passwords and generated password history will be encrypted locally using AES-GCM-256.
+                There is <strong>no password recovery</strong> if you forget your master password.
+              </div>
+              <div class="form-grid">
+                <div class="form-field full">
+                  <label for="vault-pwd-1">Create Master Password (min 6 chars) *</label>
+                  <input id="vault-pwd-1" class="input" type="password" minlength="6" required autocomplete="new-password">
+                </div>
+                <div class="form-field full">
+                  <label for="vault-pwd-2">Confirm Master Password *</label>
+                  <input id="vault-pwd-2" class="input" type="password" minlength="6" required autocomplete="new-password">
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn btn-secondary" id="vault-cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="vault-submit">Enable Vault</button>
+              </div>
+            `;
+            form.querySelector('#vault-cancel').addEventListener('click', () => this.closeModal());
+            form.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const p1 = form.querySelector('#vault-pwd-1').value;
+              const p2 = form.querySelector('#vault-pwd-2').value;
+              if (p1 !== p2) {
+                this.toast('Passwords do not match', 'error');
+                return;
+              }
+              const btn = form.querySelector('#vault-submit');
+              btn.disabled = true;
+              btn.textContent = 'Encrypting...';
+              try {
+                await this.storage.setupVault(p1);
+                this.closeModal();
+                this.toast('Master Password Vault enabled and unlocked', 'success');
+                if (typeof onUnlocked === 'function') onUnlocked();
+              } catch (err) {
+                this.toast(err.message || 'Vault setup failed', 'error', 4500);
+                btn.disabled = false;
+                btn.textContent = 'Enable Vault';
+              }
+            });
+            this.openModal('Set Up Master Password Vault', form);
+          } else {
+            form.innerHTML = `
+              <div class="form-field">
+                <label for="vault-unlock-pwd">Master Password *</label>
+                <input id="vault-unlock-pwd" class="input" type="password" required autocomplete="current-password" placeholder="Enter workspace master password">
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn btn-secondary" id="vault-cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="vault-submit">Unlock Vault</button>
+              </div>
+            `;
+            form.querySelector('#vault-cancel').addEventListener('click', () => this.closeModal());
+            form.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const pwd = form.querySelector('#vault-unlock-pwd').value;
+              const btn = form.querySelector('#vault-submit');
+              btn.disabled = true;
+              btn.textContent = 'Unlocking...';
+              try {
+                await this.storage.unlockVault(pwd);
+                this.closeModal();
+                this.toast('Vault unlocked', 'success');
+                if (typeof onUnlocked === 'function') onUnlocked();
+              } catch (err) {
+                this.toast(err.message || 'Incorrect master password', 'error', 4000);
+                btn.disabled = false;
+                btn.textContent = 'Unlock Vault';
+                form.querySelector('#vault-unlock-pwd').select();
+              }
+            });
+            this.openModal('Unlock Password Vault', form);
+          }
+        }
+
+        openChangeVaultPasswordModal() {
+          const form = document.createElement('form');
+          form.innerHTML = `
+            <div class="form-grid">
+              <div class="form-field full">
+                <label for="vault-cur-pwd">Current Master Password *</label>
+                <input id="vault-cur-pwd" class="input" type="password" required autocomplete="current-password">
+              </div>
+              <div class="form-field full">
+                <label for="vault-new-pwd1">New Master Password (min 6 chars) *</label>
+                <input id="vault-new-pwd1" class="input" type="password" minlength="6" required autocomplete="new-password">
+              </div>
+              <div class="form-field full">
+                <label for="vault-new-pwd2">Confirm New Master Password *</label>
+                <input id="vault-new-pwd2" class="input" type="password" minlength="6" required autocomplete="new-password">
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="button" class="btn btn-secondary" id="vault-ch-cancel">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="vault-ch-submit">Update Password</button>
+            </div>
+          `;
+          form.querySelector('#vault-ch-cancel').addEventListener('click', () => this.closeModal());
+          form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const cur = form.querySelector('#vault-cur-pwd').value;
+            const n1 = form.querySelector('#vault-new-pwd1').value;
+            const n2 = form.querySelector('#vault-new-pwd2').value;
+            if (n1 !== n2) {
+              this.toast('New passwords do not match', 'error');
+              return;
+            }
+            const btn = form.querySelector('#vault-ch-submit');
+            btn.disabled = true;
+            btn.textContent = 'Re-encrypting...';
+            try {
+              await this.storage.changeVaultPassword(cur, n1);
+              this.closeModal();
+              this.toast('Master password updated and vault re-encrypted', 'success');
+            } catch (err) {
+              this.toast(err.message || 'Failed to change master password', 'error', 4500);
+              btn.disabled = false;
+              btn.textContent = 'Update Password';
+            }
+          });
+          this.openModal('Change Master Password', form);
+        }
       }
 
       const bus = new EventBus();
@@ -548,6 +723,7 @@
         const folderNameEl = document.getElementById('workspace-folder-name');
         const saveStatusPill = document.getElementById('save-status-pill');
         const saveStatusText = document.getElementById('save-status-text');
+        const vaultStatusBtn = document.getElementById('vault-status-btn');
         const revisionEl = document.getElementById('sidebar-revision');
         const fsWarning = document.getElementById('fs-api-warning');
 
@@ -650,6 +826,31 @@
         reconnectBtn.addEventListener('click', handleReconnect);
         onboardingReconnectBtn.addEventListener('click', handleReconnect);
 
+        const updateVaultButton = () => {
+          if (!kernel.storage || !kernel.storage.isConnected()) {
+            vaultStatusBtn.classList.add('hidden');
+            return;
+          }
+          vaultStatusBtn.classList.remove('hidden');
+          if (!kernel.storage.isVaultEnabled()) {
+            vaultStatusBtn.textContent = 'Setup Vault';
+            vaultStatusBtn.className = 'btn btn-xs btn-secondary';
+            vaultStatusBtn.title = 'Enable Master Password encryption for host passwords & history';
+          } else if (kernel.storage.isVaultUnlocked()) {
+            vaultStatusBtn.textContent = 'Vault Unlocked';
+            vaultStatusBtn.className = 'btn btn-xs vault-pill-unlocked';
+            vaultStatusBtn.title = 'Click to lock vault or change master password';
+          } else {
+            vaultStatusBtn.textContent = 'Vault Locked';
+            vaultStatusBtn.className = 'btn btn-xs vault-pill-locked';
+            vaultStatusBtn.title = 'Click to unlock encrypted passwords';
+          }
+        };
+
+        vaultStatusBtn.addEventListener('click', () => kernel.openVaultModal());
+        bus.on('vault:unlocked', updateVaultButton);
+        bus.on('vault:locked', updateVaultButton);
+
         // Status bar event bindings
         bus.on('workspace:connected', ({ name, data }) => {
           statusPill.classList.remove('status-disconnected');
@@ -660,6 +861,7 @@
           saveStatusText.textContent = 'Synced';
           saveStatusPill.className = 'save-pill state-saved';
           revisionEl.textContent = data?.meta?.revision ? `#${data.meta.revision}` : '#1';
+          updateVaultButton();
 
           kernel.resetViews();
           const hashTarget = window.location.hash.replace('#', '');

@@ -61,10 +61,22 @@
       this._container = container;
       this._ctx = ctx;
       this._filters = { search: '', env: 'ALL', expiringOnly: false };
+      this._revealedHostIds = new Set();
 
       ctx.onCleanup(ctx.bus.on('inventory:updated', () => {
         if (ctx.kernel.activeModuleId === MODULE_ID && ctx.storage.isConnected()) {
           this.refreshEnvFilterOptions();
+          this.renderTable();
+        }
+      }));
+      ctx.onCleanup(ctx.bus.on('vault:locked', () => {
+        this._revealedHostIds.clear();
+        if (ctx.kernel.activeModuleId === MODULE_ID && ctx.storage.isConnected()) {
+          this.renderTable();
+        }
+      }));
+      ctx.onCleanup(ctx.bus.on('vault:unlocked', () => {
+        if (ctx.kernel.activeModuleId === MODULE_ID && ctx.storage.isConnected()) {
           this.renderTable();
         }
       }));
@@ -125,6 +137,7 @@
                 <th>OS / Model</th>
                 <th>Environment</th>
                 <th>Tags</th>
+                <th>Password</th>
                 <th>Expiry Date</th>
                 <th>SSH &amp; Actions</th>
               </tr>
@@ -196,7 +209,7 @@
       if (rows.length === 0) {
         tbody.innerHTML = `
           <tr>
-            <td colspan="9" class="muted" style="text-align:center;padding:28px">
+            <td colspan="10" class="muted" style="text-align:center;padding:28px">
               No matching hosts found.
             </td>
           </tr>
@@ -236,6 +249,29 @@
           ? `<div class="host-tags-wrap">${tags.map((t) => `<button type="button" class="tag tag-chip" data-filter-tag="${kernel.escapeHtml(t)}" title="Filter by tag #${kernel.escapeHtml(t)}">#${kernel.escapeHtml(t)}</button>`).join('')}</div>`
           : '<span class="muted">—</span>';
 
+        const vaultUnlocked = storage.isVaultUnlocked();
+        let pwdHtml = '<span class="muted">—</span>';
+        if (host.hasPassword) {
+          if (vaultUnlocked) {
+            const plainPwd = storage.getHostPassword(host.id);
+            const revealed = this._revealedHostIds.has(host.id);
+            pwdHtml = `
+              <div class="ssh-actions">
+                <span class="mono" style="font-size:12px">${kernel.escapeHtml(revealed ? plainPwd : '••••••••')}</span>
+                <button class="btn btn-xs" type="button" data-pwd-toggle>${revealed ? 'Hide' : 'Show'}</button>
+                <button class="btn btn-xs" type="button" data-pwd-copy>Copy</button>
+              </div>
+            `;
+          } else {
+            pwdHtml = `
+              <div class="ssh-actions">
+                <span class="mono muted" style="font-size:12px">Locked</span>
+                <button class="btn btn-xs" type="button" data-pwd-unlock>Unlock</button>
+              </div>
+            `;
+          }
+        }
+
         tr.innerHTML = `
           <td class="mono" style="font-weight:600" title="${kernel.escapeHtml(host.notes || '')}">${kernel.escapeHtml(host.hostname)}</td>
           <td class="mono">${kernel.escapeHtml(host.ip)}</td>
@@ -244,6 +280,7 @@
           <td>${kernel.escapeHtml(host.osModel || '—')}</td>
           <td><span class="tag ${eCls}">${kernel.escapeHtml(host.environment)}</span></td>
           <td>${tagsHtml}</td>
+          <td>${pwdHtml}</td>
           <td>${expiryHtml}</td>
           <td>
             <div class="ssh-actions">
@@ -254,6 +291,23 @@
             </div>
           </td>
         `;
+
+        tr.querySelector('[data-pwd-unlock]')?.addEventListener('click', () => {
+          kernel.openVaultModal(() => this.renderTable());
+        });
+        tr.querySelector('[data-pwd-toggle]')?.addEventListener('click', () => {
+          if (this._revealedHostIds.has(host.id)) this._revealedHostIds.delete(host.id);
+          else this._revealedHostIds.add(host.id);
+          this.renderTable();
+        });
+        tr.querySelector('[data-pwd-copy]')?.addEventListener('click', () => {
+          try {
+            const plain = storage.getHostPassword(host.id);
+            kernel.copyText(plain, `Copied password for ${host.hostname}`);
+          } catch (err) {
+            kernel.openVaultModal(() => this.renderTable());
+          }
+        });
 
         tr.querySelectorAll('[data-filter-tag]').forEach((tagBtn) => {
           tagBtn.addEventListener('click', () => {
@@ -351,6 +405,35 @@
       const environments = storage.getEnvironments();
       const isEdit = Boolean(existingHost);
       const existingTags = Array.isArray(existingHost?.tags) ? existingHost.tags.join(', ') : '';
+      const vaultEnabled = storage.isVaultEnabled();
+      const vaultUnlocked = storage.isVaultUnlocked();
+      const existingPwd = (isEdit && vaultUnlocked && existingHost.hasPassword)
+        ? storage.getHostPassword(existingHost.id)
+        : '';
+
+      let passwordFieldHtml;
+      if (vaultEnabled && vaultUnlocked) {
+        passwordFieldHtml = `
+          <div style="display:flex;gap:6px">
+            <input id="host-f-pwd" class="input mono" type="password" autocomplete="new-password" style="flex:1" value="${kernel.escapeHtml(existingPwd)}" placeholder="Leave blank to clear or keep unset">
+            <button type="button" class="btn btn-secondary btn-sm" id="host-f-pwd-toggle">Show</button>
+          </div>
+        `;
+      } else if (vaultEnabled && !vaultUnlocked) {
+        passwordFieldHtml = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:var(--radius-md);background:var(--bg-inset);border:1px solid var(--border-default)">
+            <span class="muted" style="font-size:12px">Vault is locked${existingHost?.hasPassword ? ' (password saved)' : ''}. Unlock to view or edit password.</span>
+            <button type="button" class="btn btn-xs btn-primary" id="host-f-unlock-vault">Unlock Vault</button>
+          </div>
+        `;
+      } else {
+        passwordFieldHtml = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:var(--radius-md);background:var(--bg-inset);border:1px solid var(--border-default)">
+            <span class="muted" style="font-size:12px">Enable Master Password Vault to store encrypted host passwords.</span>
+            <button type="button" class="btn btn-xs btn-primary" id="host-f-setup-vault">Setup Vault</button>
+          </div>
+        `;
+      }
 
       const form = document.createElement('form');
       form.innerHTML = `
@@ -393,6 +476,10 @@
             <input id="host-f-expiry" class="input mono" type="date" value="${kernel.escapeHtml(existingHost?.expiryDate || '')}">
           </div>
           <div class="form-field full">
+            <label for="host-f-pwd">Host Password (Encrypted in Vault &bull; Never exported to CSV)</label>
+            ${passwordFieldHtml}
+          </div>
+          <div class="form-field full">
             <label for="host-f-notes">Notes (stored &amp; exported, hidden from main table)</label>
             <textarea id="host-f-notes" class="textarea" rows="2" placeholder="Role, rack location, hardware contract, TLS cert notes...">${kernel.escapeHtml(existingHost?.notes || '')}</textarea>
           </div>
@@ -402,6 +489,23 @@
           <button type="submit" class="btn btn-primary">${isEdit ? 'Save Host' : 'Add Host'}</button>
         </div>
       `;
+
+      const pwdInput = form.querySelector('#host-f-pwd');
+      const pwdToggle = form.querySelector('#host-f-pwd-toggle');
+      if (pwdInput && pwdToggle) {
+        pwdToggle.addEventListener('click', () => {
+          const isHidden = pwdInput.type === 'password';
+          pwdInput.type = isHidden ? 'text' : 'password';
+          pwdToggle.textContent = isHidden ? 'Hide' : 'Show';
+        });
+      }
+
+      form.querySelector('#host-f-unlock-vault')?.addEventListener('click', () => {
+        kernel.openVaultModal(() => this.openHostModal(existingHost));
+      });
+      form.querySelector('#host-f-setup-vault')?.addEventListener('click', () => {
+        kernel.openVaultModal(() => this.openHostModal(existingHost));
+      });
 
       const envSelect = form.querySelector('#host-f-env');
       form.querySelector('#host-f-add-env').addEventListener('click', () => {
@@ -421,13 +525,13 @@
       });
 
       form.querySelector('#host-f-cancel').addEventListener('click', () => kernel.closeModal());
-      form.addEventListener('submit', (e) => {
+      form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const hostname = form.querySelector('#host-f-name').value.trim();
         const ip = form.querySelector('#host-f-ip').value.trim();
         if (!hostname || !ip) return;
 
-        storage.saveHost({
+        const saved = storage.saveHost({
           ...(existingHost || {}),
           hostname,
           ip,
@@ -439,6 +543,16 @@
           expiryDate: form.querySelector('#host-f-expiry').value,
           notes: form.querySelector('#host-f-notes').value.trim()
         });
+
+        if (pwdInput && storage.isVaultUnlocked()) {
+          try {
+            await storage.setHostPassword(saved.id, pwdInput.value);
+          } catch (err) {
+            kernel.toast(`Host saved, but password update failed: ${err.message}`, 'error', 4500);
+            return;
+          }
+        }
+
         kernel.closeModal();
         kernel.toast(isEdit ? 'Host updated' : 'Host added', 'success');
       });

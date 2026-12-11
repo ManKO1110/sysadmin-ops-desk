@@ -6,6 +6,22 @@
   const IDB_STORE = 'workspaceHandles';
   const IDB_KEY = 'lastWorkspace';
   const SAVE_DEBOUNCE_MS = 400;
+  const VAULT_ITERATIONS = 310000;
+  const VAULT_VERIFIER_PLAIN = 'sysadmin-ops-desk-vault-v1';
+  const VAULT_IDLE_LOCK_MS = 15 * 60 * 1000;
+
+  function bytesToBase64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(String(b64 || ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  }
 
   /**
    * LocalStorageService encapsulates all File System Access API operations,
@@ -27,6 +43,10 @@
       this._saveTimer = null;
       this._writeChain = Promise.resolve();
       this._assetUrlCache = new Map();
+
+      this._vaultKey = null;
+      this._vaultSecrets = null;
+      this._vaultIdleTimer = null;
     }
 
     isSupported() {
@@ -46,7 +66,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.3',
+          appVersion: this.kernel ? this.kernel.version : '1.0.4',
           createdAt: now,
           updatedAt: now,
           revision: 1
@@ -59,7 +79,10 @@
         },
         tasks: [],
         inventory: [],
-        passwordHistory: []
+        passwordHistory: [],
+        vault: {
+          enabled: false
+        }
       };
     }
 
@@ -102,7 +125,7 @@
           ...defaults.meta,
           ...(parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta) ? parsed.meta : {}),
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.3'
+          appVersion: this.kernel ? this.kernel.version : '1.0.4'
         },
         settings: {
           ...defaults.settings,
@@ -127,7 +150,10 @@
               entropyBits: Number(p.entropyBits) || 0,
               createdAt: p.createdAt || new Date().toISOString()
             }))
-          : []
+          : [],
+        vault: parsed.vault && typeof parsed.vault === 'object' && parsed.vault.enabled
+          ? { ...parsed.vault, enabled: true }
+          : { enabled: false }
       };
     }
 
@@ -248,6 +274,7 @@
      */
     async _mountHandle(dirHandle) {
       this.revokeAssetUrls();
+      this.lockVault('switch');
       if (this._saveTimer) {
         clearTimeout(this._saveTimer);
         this._saveTimer = null;
@@ -389,22 +416,28 @@
       if (!currentEnvs.some((e) => e.toLowerCase() === envName.toLowerCase())) {
         this._data.settings.environments = [...currentEnvs, envName];
       }
+      // Never persist plaintext password on the host object in data.json
+      const safeInput = { ...host };
+      delete safeInput.password;
+
       const normalized = {
-        ...host,
-        sshPort: Number(host.sshPort) || this._data.settings.defaultSshPort || 22,
-        sshUser: (host.sshUser || this._data.settings.defaultSshUser || 'root').trim(),
+        ...safeInput,
+        sshPort: Number(safeInput.sshPort) || this._data.settings.defaultSshPort || 22,
+        sshUser: (safeInput.sshUser || this._data.settings.defaultSshUser || 'root').trim(),
         environment: envName,
-        tags: this._normalizeTags(host.tags)
+        tags: this._normalizeTags(safeInput.tags)
       };
       const idx = this._data.inventory.findIndex((h) => h.id === normalized.id);
+      let savedRecord;
       if (idx >= 0) {
-        this._data.inventory[idx] = {
+        savedRecord = {
           ...this._data.inventory[idx],
           ...normalized,
           updatedAt: now
         };
+        this._data.inventory[idx] = savedRecord;
       } else {
-        this._data.inventory.unshift({
+        savedRecord = {
           id: normalized.id || this.kernel.uid('srv'),
           hostname: normalized.hostname || 'unnamed-host',
           ip: normalized.ip || '',
@@ -413,10 +446,26 @@
           osModel: normalized.osModel || '',
           environment: normalized.environment,
           tags: normalized.tags,
+          hasPassword: Boolean(normalized.hasPassword),
           expiryDate: normalized.expiryDate || '',
           notes: normalized.notes || '',
           createdAt: now,
           updatedAt: now
+        };
+        this._data.inventory.unshift(savedRecord);
+      }
+      this.scheduleSave('inventory');
+      this.bus.emit('inventory:updated', this._data.inventory);
+      this.bus.emit('data:changed', { scope: 'inventory' });
+      return savedRecord;
+    }
+
+    deleteHost(hostId) {
+      this._data.inventory = this._data.inventory.filter((h) => h.id !== hostId);
+      if (this.isVaultUnlocked() && this._vaultSecrets.hostPasswords[hostId]) {
+        delete this._vaultSecrets.hostPasswords[hostId];
+        this._persistVaultSecrets().catch((err) => {
+          console.error('[LocalStorageService] Failed cleaning host password:', err);
         });
       }
       this.scheduleSave('inventory');
@@ -424,20 +473,266 @@
       this.bus.emit('data:changed', { scope: 'inventory' });
     }
 
-    deleteHost(hostId) {
-      this._data.inventory = this._data.inventory.filter((h) => h.id !== hostId);
-      this.scheduleSave('inventory');
+    // ------------------------------------------------------------------------
+    // Encrypted Secrets Vault (Web Crypto PBKDF2-SHA256 + AES-GCM-256)
+    // Protects host passwords and generated passwordHistory at rest.
+    // ------------------------------------------------------------------------
+
+    isVaultSupported() {
+      return typeof crypto !== 'undefined' && Boolean(crypto.subtle) && Boolean(crypto.getRandomValues);
+    }
+
+    isVaultEnabled() {
+      return Boolean(this._data && this._data.vault && this._data.vault.enabled);
+    }
+
+    isVaultUnlocked() {
+      return Boolean(this._vaultKey && this._vaultSecrets);
+    }
+
+    _touchVaultIdleTimer() {
+      if (this._vaultIdleTimer) {
+        clearTimeout(this._vaultIdleTimer);
+        this._vaultIdleTimer = null;
+      }
+      if (this.isVaultUnlocked()) {
+        this._vaultIdleTimer = setTimeout(() => {
+          this.lockVault('idle');
+          if (this.kernel && typeof this.kernel.toast === 'function') {
+            this.kernel.toast('Vault auto-locked after 15 minutes of inactivity', 'info', 4000);
+          }
+        }, VAULT_IDLE_LOCK_MS);
+      }
+    }
+
+    async _deriveVaultKey(masterPassword, saltBytes, iterations = VAULT_ITERATIONS) {
+      if (!this.isVaultSupported()) {
+        throw new Error('Web Crypto API (crypto.subtle) is unavailable in this browser context.');
+      }
+      const enc = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey(
+        'raw',
+        enc.encode(String(masterPassword)),
+        { name: 'PBKDF2' },
+        false,
+        ['deriveKey']
+      );
+      return crypto.subtle.deriveKey(
+        {
+          name: 'PBKDF2',
+          salt: saltBytes,
+          iterations,
+          hash: 'SHA-256'
+        },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+    }
+
+    async _aesEncryptString(key, plaintext) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const enc = new TextEncoder();
+      const ctBuf = await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv },
+        key,
+        enc.encode(String(plaintext))
+      );
+      return {
+        iv: bytesToBase64(iv),
+        ct: bytesToBase64(new Uint8Array(ctBuf))
+      };
+    }
+
+    async _aesDecryptString(key, payload) {
+      const iv = base64ToBytes(payload.iv);
+      const ct = base64ToBytes(payload.ct);
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv },
+        key,
+        ct
+      );
+      return new TextDecoder().decode(plainBuf);
+    }
+
+    async _persistVaultSecrets() {
+      if (!this.isVaultUnlocked() || !this.isVaultEnabled()) return;
+      this._data.vault.secrets = await this._aesEncryptString(
+        this._vaultKey,
+        JSON.stringify(this._vaultSecrets)
+      );
+      await this.flushSave('vault');
+    }
+
+    async setupVault(masterPassword) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      if (!this.isVaultSupported()) {
+        throw new Error('Web Crypto API is unavailable; cannot encrypt vault safely.');
+      }
+      const pwd = String(masterPassword || '');
+      if (pwd.length < 6) {
+        throw new Error('Master password must be at least 6 characters.');
+      }
+      if (this.isVaultEnabled()) {
+        throw new Error('Vault is already enabled for this workspace.');
+      }
+
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const key = await this._deriveVaultKey(pwd, salt, VAULT_ITERATIONS);
+      const verifier = await this._aesEncryptString(key, VAULT_VERIFIER_PLAIN);
+
+      // Migrate any existing plaintext passwordHistory into the encrypted vault
+      const existingHistory = Array.isArray(this._data.passwordHistory) ? this._data.passwordHistory.slice(0, 20) : [];
+      const secretsObj = {
+        hostPasswords: {},
+        passwordHistory: existingHistory
+      };
+      const encryptedSecrets = await this._aesEncryptString(key, JSON.stringify(secretsObj));
+
+      this._data.passwordHistory = [];
+      this._data.vault = {
+        enabled: true,
+        kdf: 'PBKDF2-SHA256',
+        iterations: VAULT_ITERATIONS,
+        salt: bytesToBase64(salt),
+        verifier,
+        secrets: encryptedSecrets
+      };
+
+      this._vaultKey = key;
+      this._vaultSecrets = secretsObj;
+      this._touchVaultIdleTimer();
+
+      await this.flushSave('vault-setup');
+      this.bus.emit('vault:unlocked', { enabled: true });
+      this.bus.emit('utilities:passwords-updated', this._vaultSecrets.passwordHistory);
+      this.bus.emit('inventory:updated', this._data.inventory);
+    }
+
+    async unlockVault(masterPassword) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      if (!this.isVaultEnabled()) throw new Error('Vault is not enabled for this workspace.');
+      if (!this.isVaultSupported()) {
+        throw new Error('Web Crypto API is unavailable in this browser context.');
+      }
+
+      const vault = this._data.vault;
+      const salt = base64ToBytes(vault.salt);
+      const iterations = Number(vault.iterations) || VAULT_ITERATIONS;
+      const key = await this._deriveVaultKey(String(masterPassword || ''), salt, iterations);
+
+      try {
+        const check = await this._aesDecryptString(key, vault.verifier);
+        if (check !== VAULT_VERIFIER_PLAIN) {
+          throw new Error('Incorrect master password.');
+        }
+      } catch (_) {
+        throw new Error('Incorrect master password.');
+      }
+
+      let decryptedSecrets = { hostPasswords: {}, passwordHistory: [] };
+      if (vault.secrets && vault.secrets.iv && vault.secrets.ct) {
+        try {
+          const jsonStr = await this._aesDecryptString(key, vault.secrets);
+          const parsed = JSON.parse(jsonStr);
+          decryptedSecrets = {
+            hostPasswords: parsed && typeof parsed.hostPasswords === 'object' && parsed.hostPasswords ? parsed.hostPasswords : {},
+            passwordHistory: Array.isArray(parsed?.passwordHistory) ? parsed.passwordHistory.slice(0, 20) : []
+          };
+        } catch (err) {
+          throw new Error(`Vault secrets decryption failed: ${err.message}`);
+        }
+      }
+
+      this._vaultKey = key;
+      this._vaultSecrets = decryptedSecrets;
+      this._touchVaultIdleTimer();
+      this.bus.emit('vault:unlocked', { enabled: true });
+      this.bus.emit('utilities:passwords-updated', this._vaultSecrets.passwordHistory);
+      this.bus.emit('inventory:updated', this._data.inventory);
+    }
+
+    lockVault(reason = 'manual') {
+      const wasUnlocked = this.isVaultUnlocked();
+      if (this._vaultIdleTimer) {
+        clearTimeout(this._vaultIdleTimer);
+        this._vaultIdleTimer = null;
+      }
+      this._vaultKey = null;
+      this._vaultSecrets = null;
+      if (wasUnlocked) {
+        this.bus.emit('vault:locked', { reason });
+        this.bus.emit('utilities:passwords-updated', []);
+        this.bus.emit('inventory:updated', this._data.inventory);
+      }
+    }
+
+    async changeVaultPassword(currentPassword, newPassword) {
+      if (!this.isVaultEnabled()) throw new Error('Vault is not enabled.');
+      const nextPwd = String(newPassword || '');
+      if (nextPwd.length < 6) throw new Error('New master password must be at least 6 characters.');
+
+      await this.unlockVault(currentPassword);
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const newKey = await this._deriveVaultKey(nextPwd, salt, VAULT_ITERATIONS);
+      const verifier = await this._aesEncryptString(newKey, VAULT_VERIFIER_PLAIN);
+      const encryptedSecrets = await this._aesEncryptString(newKey, JSON.stringify(this._vaultSecrets));
+
+      this._data.vault = {
+        enabled: true,
+        kdf: 'PBKDF2-SHA256',
+        iterations: VAULT_ITERATIONS,
+        salt: bytesToBase64(salt),
+        verifier,
+        secrets: encryptedSecrets
+      };
+      this._vaultKey = newKey;
+      this._touchVaultIdleTimer();
+      await this.flushSave('vault-rekey');
+      this.bus.emit('vault:unlocked', { enabled: true });
+    }
+
+    getHostPassword(hostId) {
+      if (!this.isVaultUnlocked()) {
+        throw new Error('Vault is locked.');
+      }
+      this._touchVaultIdleTimer();
+      return this._vaultSecrets.hostPasswords[hostId] || '';
+    }
+
+    async setHostPassword(hostId, password) {
+      if (!this.isVaultEnabled() || !this.isVaultUnlocked()) {
+        throw new Error('Unlock or set up the Master Password Vault first.');
+      }
+      const host = this._data.inventory.find((h) => h.id === hostId);
+      if (!host) throw new Error('Host not found.');
+
+      const val = String(password ?? '');
+      if (val) {
+        this._vaultSecrets.hostPasswords[hostId] = val;
+        host.hasPassword = true;
+      } else {
+        delete this._vaultSecrets.hostPasswords[hostId];
+        host.hasPassword = false;
+      }
+      this._touchVaultIdleTimer();
+      await this._persistVaultSecrets();
       this.bus.emit('inventory:updated', this._data.inventory);
       this.bus.emit('data:changed', { scope: 'inventory' });
     }
 
     getPasswordHistory() {
+      if (this.isVaultEnabled()) {
+        if (!this.isVaultUnlocked()) return [];
+        this._touchVaultIdleTimer();
+        return this._vaultSecrets.passwordHistory;
+      }
       return Array.isArray(this._data.passwordHistory) ? this._data.passwordHistory : [];
     }
 
     addPasswordHistory(entry) {
       if (!entry || typeof entry.value !== 'string' || !entry.value) return;
-      const list = this.getPasswordHistory();
       const item = {
         id: entry.id || (this.kernel ? this.kernel.uid('pwd') : `pwd_${Date.now().toString(36)}`),
         value: entry.value,
@@ -445,6 +740,20 @@
         entropyBits: Number(entry.entropyBits) || 0,
         createdAt: entry.createdAt || new Date().toISOString()
       };
+
+      if (this.isVaultEnabled()) {
+        if (!this.isVaultUnlocked()) return;
+        this._vaultSecrets.passwordHistory = [item, ...this._vaultSecrets.passwordHistory].slice(0, 20);
+        this._touchVaultIdleTimer();
+        this._persistVaultSecrets().catch((err) => {
+          console.error('[LocalStorageService] Failed encrypting passwordHistory:', err);
+        });
+        this.bus.emit('utilities:passwords-updated', this._vaultSecrets.passwordHistory);
+        this.bus.emit('data:changed', { scope: 'passwordHistory' });
+        return;
+      }
+
+      const list = Array.isArray(this._data.passwordHistory) ? this._data.passwordHistory : [];
       this._data.passwordHistory = [item, ...list].slice(0, 20);
       this.scheduleSave('passwordHistory');
       this.bus.emit('utilities:passwords-updated', this._data.passwordHistory);
@@ -452,6 +761,17 @@
     }
 
     clearPasswordHistory() {
+      if (this.isVaultEnabled()) {
+        if (!this.isVaultUnlocked()) return;
+        this._vaultSecrets.passwordHistory = [];
+        this._touchVaultIdleTimer();
+        this._persistVaultSecrets().catch((err) => {
+          console.error('[LocalStorageService] Failed clearing encrypted passwordHistory:', err);
+        });
+        this.bus.emit('utilities:passwords-updated', []);
+        this.bus.emit('data:changed', { scope: 'passwordHistory' });
+        return;
+      }
       this._data.passwordHistory = [];
       this.scheduleSave('passwordHistory');
       this.bus.emit('utilities:passwords-updated', this._data.passwordHistory);

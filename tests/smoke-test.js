@@ -106,7 +106,7 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.3',
+    version: '1.0.4',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
     setStorageService(svc) { this.storage = svc; },
@@ -125,7 +125,12 @@ function createSandbox() {
     setTimeout,
     clearTimeout,
     Date,
-    Uint32Array
+    Uint32Array,
+    Uint8Array,
+    TextEncoder,
+    TextDecoder,
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    atob: (s) => Buffer.from(s, 'base64').toString('binary')
   };
   sandbox.window = sandbox;
   sandbox.window.EventBus = bus;
@@ -409,6 +414,63 @@ async function runTests() {
     assert.ok(bad.errors.some((e) => e.message.includes('Duplicate key')));
     assert.ok(bad.errors.some((e) => e.message.includes('Missing space after ":"')));
     assert.ok(bad.errors.some((e) => e.message.includes('Unterminated double-quoted')));
+  });
+
+  await test('13. Encrypted Password Vault: AES-GCM host passwords, history migration, lock/unlock & rekey', async () => {
+    const { storage } = createSandbox();
+    const dir = new MockDirectoryHandle('vault-ops');
+    await storage._mountHandle(dir);
+
+    // Pre-existing plaintext passwordHistory should migrate into vault on setup
+    storage.addPasswordHistory({ value: 'LegacyGenPwd#1', length: 14, entropyBits: 85 });
+    assert.strictEqual(storage.getPasswordHistory().length, 1);
+
+    await storage.setupVault('MasterPass!2026');
+    assert.strictEqual(storage.isVaultEnabled(), true);
+    assert.strictEqual(storage.isVaultUnlocked(), true);
+    assert.strictEqual(storage.getData().passwordHistory.length, 0);
+    assert.strictEqual(storage.getPasswordHistory()[0].value, 'LegacyGenPwd#1');
+
+    // saveHost must strip any plaintext password field
+    const savedHost = storage.saveHost({
+      hostname: 'prod-vault-01',
+      ip: '10.0.9.9',
+      sshUser: 'root',
+      sshPort: 22,
+      password: 'SHOULD_NOT_BE_PLAINTEXT'
+    });
+    assert.strictEqual('password' in savedHost, false);
+
+    await storage.setHostPassword(savedHost.id, 'SuperSecretHostPwd!99');
+    assert.strictEqual(storage.getHostPassword(savedHost.id), 'SuperSecretHostPwd!99');
+
+    // Verify raw data.json on disk contains zero plaintext secrets
+    const rawDataFile = await (await dir.getFileHandle('data.json')).getFile();
+    const rawJson = await rawDataFile.text();
+    assert.strictEqual(rawJson.includes('SuperSecretHostPwd!99'), false);
+    assert.strictEqual(rawJson.includes('LegacyGenPwd#1'), false);
+
+    // Lock clears memory
+    storage.lockVault('manual');
+    assert.strictEqual(storage.isVaultUnlocked(), false);
+    assert.throws(() => storage.getHostPassword(savedHost.id));
+    assert.strictEqual(storage.getPasswordHistory().length, 0);
+
+    // Wrong password fails
+    await assert.rejects(() => storage.unlockVault('WrongPassword'));
+
+    // Correct password unlocks
+    await storage.unlockVault('MasterPass!2026');
+    assert.strictEqual(storage.getHostPassword(savedHost.id), 'SuperSecretHostPwd!99');
+    assert.strictEqual(storage.getPasswordHistory()[0].value, 'LegacyGenPwd#1');
+
+    // Rekey / change master password
+    await storage.changeVaultPassword('MasterPass!2026', 'RotatedMaster!2027');
+    storage.lockVault('manual');
+    await assert.rejects(() => storage.unlockVault('MasterPass!2026'));
+    await storage.unlockVault('RotatedMaster!2027');
+    assert.strictEqual(storage.getHostPassword(savedHost.id), 'SuperSecretHostPwd!99');
+    storage.lockVault('manual');
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);

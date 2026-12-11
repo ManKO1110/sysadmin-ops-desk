@@ -14,7 +14,7 @@ Zero-dependency, local-first, 100% portable SysAdmin personal workspace web app 
 - **Modules**:
   - `js/dashboard.js`: Task KPIs, 30-day warranty/cert expiry alerts, quick-launch SSH hosts, recent notes.
   - `js/tasks.js`: 3-column Kanban (`Todo`, `In Progress`, `Done`) with `P1`–`P4` priorities, linked host tags, due dates, and drag-and-drop.
-  - `js/inventory.js`: Filterable IT asset table with custom environments, host tags, one-click `ssh://user@ip:port` launcher, `Copy SSH` command, and CSV export.
+  - `js/inventory.js`: Filterable IT asset table with custom environments, host tags, encrypted host passwords (AES-GCM-256 vault, never exported to CSV), one-click `ssh://user@ip:port` launcher, `Copy SSH` command, and CSV export.
   - `js/notes.js`: Notion-style Markdown block editor with folder tree view, drag-and-drop file move, `Ctrl+V` clipboard image capture to `assets/`, ObjectURL lifecycle cleanup, and code block copy buttons.
   - `js/snippets.js`: Tagged code snippets & commands library (`snippets/*.md`) with language/tag/keyword filtering and verbatim one-click copy.
   - `js/utilities.js`: Offline Ops Utilities — IPv4 CIDR/Subnet calculator & splitter, 5-field Cron parser with next 10 runs, Web Crypto strong password generator (with recent 20 history), and zero-dependency YAML format checker.

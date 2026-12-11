@@ -607,6 +607,17 @@ spec:
           this.renderPasswordHistory();
         }
       }));
+      ctx.onCleanup(ctx.bus.on('vault:locked', () => {
+        this._revealedPwdIds.clear();
+        if (ctx.kernel.activeModuleId === MODULE_ID && this._activeTab === 'password') {
+          this.renderPasswordHistory();
+        }
+      }));
+      ctx.onCleanup(ctx.bus.on('vault:unlocked', () => {
+        if (ctx.kernel.activeModuleId === MODULE_ID && this._activeTab === 'password') {
+          this.renderPasswordHistory();
+        }
+      }));
     },
 
     onActivate(container, ctx) {
@@ -971,6 +982,23 @@ spec:
       const listEl = this._container?.querySelector('#pwd-history-list');
       if (!listEl) return;
       const { kernel, storage } = this._ctx;
+
+      if (storage.isVaultEnabled() && !storage.isVaultUnlocked()) {
+        listEl.innerHTML = `
+          <div class="dash-row">
+            <div class="dash-row-main">
+              <div class="dash-row-title">Encrypted Password History Locked</div>
+              <div class="dash-row-meta">Unlock the Master Password Vault to view or record generated passwords.</div>
+            </div>
+            <button type="button" class="btn btn-xs btn-primary" id="pwd-unlock-vault-btn">Unlock Vault</button>
+          </div>
+        `;
+        listEl.querySelector('#pwd-unlock-vault-btn')?.addEventListener('click', () => {
+          kernel.openVaultModal(() => this.renderPasswordHistory());
+        });
+        return;
+      }
+
       const history = storage.getPasswordHistory();
 
       if (history.length === 0) {
