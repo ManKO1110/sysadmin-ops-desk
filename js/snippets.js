@@ -227,6 +227,11 @@
           </div>
         `;
 
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('button')) return;
+          this.openSnippetViewerModal(snp);
+        });
+
         const copyBtn = card.querySelector('[data-snp-copy]');
         copyBtn.addEventListener('click', async () => {
           const ok = await kernel.copyText(snp.code || '', `Copied: ${snp.title}`);
@@ -258,6 +263,94 @@
 
         grid.appendChild(card);
       }
+    },
+
+    async openSnippetViewerModal(snp) {
+      const { kernel, storage } = this._ctx;
+      let rawMd = '';
+      try {
+        rawMd = await storage.readSnippetRaw(snp.filename);
+      } catch (err) {
+        rawMd = `// Could not read raw file: ${err.message}\n\n${snp.code || ''}`;
+      }
+
+      let viewMode = 'formatted';
+      const tags = Array.isArray(snp.tags) ? snp.tags : [];
+      const wrap = document.createElement('div');
+      wrap.style.display = 'flex';
+      wrap.style.flexDirection = 'column';
+      wrap.style.gap = '12px';
+
+      wrap.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="tag snippet-lang-badge">${kernel.escapeHtml(snp.language || 'text')}</span>
+            <span class="mono muted" style="font-size:12px">snippets/${kernel.escapeHtml(snp.filename)}</span>
+          </div>
+          <div class="segmented-toggle" role="tablist" aria-label="Snippet view mode">
+            <button type="button" class="segmented-btn active" id="snp-view-formatted">Formatted</button>
+            <button type="button" class="segmented-btn" id="snp-view-raw">Raw .md</button>
+          </div>
+        </div>
+
+        <div id="snp-viewer-meta">
+          ${snp.description ? `<div class="muted" style="font-size:13px;margin-bottom:8px">${kernel.escapeHtml(snp.description)}</div>` : ''}
+          ${tags.length ? `<div class="host-tags-wrap">${tags.map((t) => `<span class="tag tag-chip">#${kernel.escapeHtml(t)}</span>`).join('')}</div>` : ''}
+        </div>
+
+        <pre class="snippet-viewer-pre"><code id="snp-viewer-code"></code></pre>
+
+        <div class="form-actions" style="justify-content:space-between;margin-top:4px">
+          <div class="muted mono" style="font-size:11.5px">Updated ${new Date(snp.updatedAt || snp.lastModified || Date.now()).toLocaleString()}</div>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn btn-secondary" id="snp-view-close">Close</button>
+            <button type="button" class="btn btn-secondary" id="snp-view-copy">Copy Code</button>
+            <button type="button" class="btn btn-primary" id="snp-view-edit">Edit</button>
+          </div>
+        </div>
+      `;
+
+      const codeEl = wrap.querySelector('#snp-viewer-code');
+      const metaEl = wrap.querySelector('#snp-viewer-meta');
+      const btnFmt = wrap.querySelector('#snp-view-formatted');
+      const btnRaw = wrap.querySelector('#snp-view-raw');
+      const btnCopy = wrap.querySelector('#snp-view-copy');
+
+      const syncView = () => {
+        if (viewMode === 'raw') {
+          codeEl.textContent = rawMd;
+          metaEl.classList.add('hidden');
+          btnFmt.classList.remove('active');
+          btnRaw.classList.add('active');
+          btnCopy.textContent = 'Copy Raw .md';
+        } else {
+          codeEl.textContent = snp.code || '';
+          metaEl.classList.remove('hidden');
+          btnRaw.classList.remove('active');
+          btnFmt.classList.add('active');
+          btnCopy.textContent = 'Copy Code';
+        }
+      };
+
+      btnFmt.addEventListener('click', () => { viewMode = 'formatted'; syncView(); });
+      btnRaw.addEventListener('click', () => { viewMode = 'raw'; syncView(); });
+      btnCopy.addEventListener('click', async () => {
+        const text = viewMode === 'raw' ? rawMd : (snp.code || '');
+        const label = viewMode === 'raw' ? `Copied raw snippets/${snp.filename}` : `Copied: ${snp.title}`;
+        const ok = await kernel.copyText(text, label);
+        if (ok) {
+          const prev = btnCopy.textContent;
+          btnCopy.textContent = 'Copied!';
+          setTimeout(() => { btnCopy.textContent = prev; }, 1400);
+        }
+      });
+      wrap.querySelector('#snp-view-edit').addEventListener('click', () => {
+        this.openSnippetModal(snp);
+      });
+      wrap.querySelector('#snp-view-close').addEventListener('click', () => kernel.closeModal());
+
+      syncView();
+      kernel.openModal(snp.title || snp.filename, wrap, { size: 'lg' });
     },
 
     openSnippetModal(existing = null) {
@@ -340,7 +433,7 @@
         }
       });
 
-      kernel.openModal(isEdit ? `Edit Snippet: ${existing.title}` : 'New Code Snippet / Command', form);
+      kernel.openModal(isEdit ? `Edit Snippet: ${existing.title}` : 'New Code Snippet / Command', form, { size: 'lg' });
     }
   });
 })();

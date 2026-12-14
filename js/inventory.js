@@ -481,7 +481,7 @@
           </div>
           <div class="form-field full">
             <label for="host-f-notes">Notes (stored &amp; exported, hidden from main table)</label>
-            <textarea id="host-f-notes" class="textarea" rows="2" placeholder="Role, rack location, hardware contract, TLS cert notes...">${kernel.escapeHtml(existingHost?.notes || '')}</textarea>
+            <textarea id="host-f-notes" class="textarea" rows="4" placeholder="Role, rack location, hardware contract, TLS cert notes...">${kernel.escapeHtml(existingHost?.notes || '')}</textarea>
           </div>
         </div>
         <div class="form-actions">
@@ -557,7 +557,7 @@
         kernel.toast(isEdit ? 'Host updated' : 'Host added', 'success');
       });
 
-      kernel.openModal(isEdit ? `Edit Host: ${existingHost.hostname}` : 'Add IT Asset / Host', form);
+      kernel.openModal(isEdit ? `Edit Host: ${existingHost.hostname}` : 'Add IT Asset / Host', form, { size: 'lg' });
     }
   });
 })();

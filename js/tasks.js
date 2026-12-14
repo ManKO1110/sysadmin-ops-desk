@@ -270,7 +270,7 @@
           </div>
           <div class="form-field full">
             <label for="task-f-desc">Notes / Runbook Steps</label>
-            <textarea id="task-f-desc" class="textarea" rows="3" placeholder="Commands, ticket reference, rollback plan...">${kernel.escapeHtml(existingTask?.description || '')}</textarea>
+            <textarea id="task-f-desc" class="textarea" rows="6" placeholder="Commands, ticket reference, rollback plan...">${kernel.escapeHtml(existingTask?.description || '')}</textarea>
           </div>
         </div>
         <div class="form-actions">
@@ -297,7 +297,7 @@
         kernel.toast(isEdit ? 'Task updated' : 'Task created', 'success');
       });
 
-      kernel.openModal(isEdit ? 'Edit Task' : 'New Operations Task', form);
+      kernel.openModal(isEdit ? 'Edit Task' : 'New Operations Task', form, { size: 'lg' });
     }
   });
 })();

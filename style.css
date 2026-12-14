@@ -1992,6 +1992,27 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.14s ease;
+}
+
+.snippet-card:hover {
+  border-color: var(--border-hover);
+}
+
+.snippet-viewer-pre {
+  margin: 0;
+  padding: 14px 16px;
+  max-height: 54vh;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--code-text);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  white-space: pre;
 }
 
 .snippet-card-header {
@@ -2213,6 +2234,10 @@ html, body {
   border-radius: var(--radius-lg);
   box-shadow: var(--glass-specular-strong), var(--shadow-lg);
   overflow: hidden;
+}
+
+.modal-dialog.modal-lg {
+  max-width: min(780px, 94vw);
 }
 
 .modal-header {

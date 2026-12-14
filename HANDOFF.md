@@ -1,7 +1,7 @@
 # SysAdmin Ops Desk — Project Handoff Guide
 
-**Version:** `v1.0.4`  
-**Repository:** `https://github.com/ManKO1110/sysadmin-ops-desk.git` (branch `master`, tags `v1.0.1` – `v1.0.4`)  
+**Version:** `v1.0.5`  
+**Repository:** `https://github.com/ManKO1110/sysadmin-ops-desk.git` (branch `master`, tags `v1.0.1` – `v1.0.5`)  
 **Stack:** Pure HTML5, CSS3, Vanilla JavaScript (ES6+) — **zero backend, zero npm/build steps, zero external CDN dependencies (100% offline)**.
 
 ---
@@ -119,4 +119,5 @@ When releasing a new version (e.g. `v1.0.5`):
 - `82fb2b1` — Added `AppKernel` module error boundaries, `ctx.onCleanup` listener disposal, schema normalization + corrupt `data.json` backup recovery, unreadable-note resilience, and `tests/smoke-test.js`.
 - `3eb8fed` (`v1.0.2`) — Added **Snippets & Commands** module (`js/snippets.js`) backed by `snippets/*.md` with frontmatter, tag filter bar, and verbatim one-click copy.
 - `c0f3cf8` (`v1.0.3`) — Added **Ops Utilities** module (`js/utilities.js`): CIDR/Subnet calculator & splitter, 5-field Cron parser (next 10 runs), Web Crypto strong password generator (last 20 history), and YAML format checker.
-- `v1.0.4` — Added Web Crypto **Encrypted Password Vault** (`PBKDF2-SHA256` + `AES-GCM-256`) for Inventory host passwords and Ops Utilities generated password history, with on-demand unlock, 15-minute idle auto-lock, password rotation, and CSV password exclusion.
+- `e3fd3f2` (`v1.0.4`) — Added Web Crypto **Encrypted Password Vault** (`PBKDF2-SHA256` + `AES-GCM-256`) for Inventory host passwords and Ops Utilities generated password history, with on-demand unlock, 15-minute idle auto-lock, password rotation, and CSV password exclusion.
+- `v1.0.5` — Expanded New/Edit Task & New/Edit Host modal sizes (`modal-lg`), fixed `/` slash command menu keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`/`Escape`) in Markdown Notes, and added click-to-view full `.md` Snippet modal (`Formatted` / `Raw .md` toggle + `Copy` + `Edit`).

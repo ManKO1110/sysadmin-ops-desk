@@ -27,7 +27,7 @@
         <div class="brand">
           <span class="brand-glyph" aria-hidden="true">&gt;_</span>
           <span class="brand-name">SysAdmin Ops Desk</span>
-          <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.4</span>
+          <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.5</span>
         </div>
       </div>
 
@@ -152,7 +152,7 @@
     (() => {
       'use strict';
 
-      const APP_VERSION = '1.0.4';
+      const APP_VERSION = '1.0.5';
 
       /**
        * Lightweight decoupled EventBus for inter-module communication.
@@ -463,10 +463,14 @@
           }, durationMs);
         }
 
-        openModal(title, contentElOrHtml) {
+        openModal(title, contentElOrHtml, options = {}) {
           const backdrop = document.getElementById('modal-backdrop');
+          const dialog = document.getElementById('modal-dialog');
           const titleEl = document.getElementById('modal-title');
           const bodyEl = document.getElementById('modal-body');
+          if (dialog) {
+            dialog.classList.toggle('modal-lg', options && options.size === 'lg');
+          }
           titleEl.textContent = title;
           bodyEl.innerHTML = '';
           if (typeof contentElOrHtml === 'string') {
@@ -481,8 +485,10 @@
 
         closeModal() {
           const backdrop = document.getElementById('modal-backdrop');
+          const dialog = document.getElementById('modal-dialog');
           const bodyEl = document.getElementById('modal-body');
           backdrop.classList.add('hidden');
+          if (dialog) dialog.classList.remove('modal-lg');
           bodyEl.innerHTML = '';
         }
 

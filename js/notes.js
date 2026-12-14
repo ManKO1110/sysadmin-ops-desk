@@ -344,9 +344,32 @@
           this.hideFormatBar();
         }
       };
+      this._onDocKeyDown = (e) => {
+        if (!this._slashState || !this._popoverEl) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.moveSlashSelection(1);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.moveSlashSelection(-1);
+        } else if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.applyActiveSlashItem();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.closePopover();
+        }
+      };
+
       document.addEventListener('mousedown', this._onDocMouseDown);
+      document.addEventListener('keydown', this._onDocKeyDown, true);
       ctx.onCleanup(() => {
         document.removeEventListener('mousedown', this._onDocMouseDown);
+        document.removeEventListener('keydown', this._onDocKeyDown, true);
         if (this._saveTimer) {
           clearTimeout(this._saveTimer);
           this._saveTimer = null;
@@ -1735,10 +1758,11 @@
 
       const prevIdx = this._slashState?.blockId === blockId ? this._slashState.activeIndex : 0;
       const activeIndex = Math.min(prevIdx, filtered.length - 1);
-      this._slashState = { blockId, items: filtered, activeIndex };
 
+      // Must create popover BEFORE setting _slashState, because _ensurePopover calls closePopover()
       const pop = this._ensurePopover(anchorRow);
-      pop.innerHTML = `<div class="notion-popover-section">Insert Block</div>`;
+      this._slashState = { blockId, items: filtered, activeIndex };
+      pop.innerHTML = `<div class="notion-popover-section">Insert Block <span class="muted" style="font-weight:400">(↑↓ Enter Esc)</span></div>`;
 
       filtered.forEach((item, idx) => {
         const btn = document.createElement('button');
@@ -1751,6 +1775,13 @@
             <span class="notion-menu-desc">${item.desc}</span>
           </span>
         `;
+        btn.addEventListener('mouseenter', () => {
+          if (!this._slashState || !this._popoverEl) return;
+          this._slashState.activeIndex = idx;
+          this._popoverEl.querySelectorAll('.notion-menu-item').forEach((b, i) => {
+            b.classList.toggle('active', i === idx);
+          });
+        });
         btn.addEventListener('mousedown', (e) => {
           e.preventDefault();
           this.applySlashItem(blockId, item.type);

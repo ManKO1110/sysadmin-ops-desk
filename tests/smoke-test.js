@@ -106,7 +106,7 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.4',
+    version: '1.0.5',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
     setStorageService(svc) { this.storage = svc; },
@@ -333,6 +333,9 @@ async function runTests() {
     assert.strictEqual(parsedDocker.title, 'Docker Names: List & Check');
     assert.strictEqual(parsedDocker.code, trickyCode);
     assert.deepStrictEqual(Array.from(parsedDocker.tags), ['docker', 'containers', 'ops']);
+
+    const rawDockerMd = await storage.readSnippetRaw('docker-names-list-check.md');
+    assert.ok(rawDockerMd.startsWith('---\n') && rawDockerMd.includes('title: "Docker Names: List & Check"'));
 
     const parsedManual = list.find((s) => s.filename === 'manual-note.md');
     assert.ok(parsedManual);

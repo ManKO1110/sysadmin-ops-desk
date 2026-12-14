@@ -66,7 +66,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.4',
+          appVersion: this.kernel ? this.kernel.version : '1.0.5',
           createdAt: now,
           updatedAt: now,
           revision: 1
@@ -125,7 +125,7 @@
           ...defaults.meta,
           ...(parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta) ? parsed.meta : {}),
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.4'
+          appVersion: this.kernel ? this.kernel.version : '1.0.5'
         },
         settings: {
           ...defaults.settings,
@@ -1266,6 +1266,15 @@
       });
 
       return record;
+    }
+
+    async readSnippetRaw(filename) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const safeName = this._sanitizeSegment(filename);
+      if (!safeName) throw new Error('Invalid snippet filename.');
+      const handle = await this.snippetsHandle.getFileHandle(safeName);
+      const file = await handle.getFile();
+      return await file.text();
     }
 
     async deleteSnippet(filename) {
