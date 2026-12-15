@@ -99,13 +99,13 @@ node tests/smoke-test.js
 ```
 Expected result: `All 13 smoke tests passed.`
 
-### Version Bump Checklist
-When releasing a new version (e.g. `v1.0.5`):
-1. Update `APP_VERSION` and `#app-version-pill` in `index.html`.
-2. Update the fallback `appVersion` in `js/storage.js`.
-3. Keep `js/storage.js` `_normalizeData()` backwards- and forwards-compatible (never strip unknown top-level or per-record keys).
-4. Run `node tests/smoke-test.js`.
-5. Commit, tag (`git tag -a v1.0.5 -m "Release v1.0.5"`), and push (`git push origin master --tags`).
+### Version Bump & Post-Update Checklist
+After every update (or when releasing a new version, e.g. `v1.0.6`):
+1. Update `APP_VERSION` and `#app-version-pill` in `index.html`, fallback `appVersion` in `js/storage.js`, and `version` in `tests/smoke-test.js` (if version bumped).
+2. Keep `js/storage.js` `_normalizeData()` backwards- and forwards-compatible (never strip unknown top-level or per-record keys).
+3. Run `node tests/smoke-test.js` and ensure all checks pass.
+4. Update **both** `HANDOFF.md` and `docs/CONVERSATION_CONTEXT.md`.
+5. Commit, tag if version bumped (`git tag -a v1.0.6 -m "Release v1.0.6"`), and push (`git push origin master --tags`).
 
 ---
 

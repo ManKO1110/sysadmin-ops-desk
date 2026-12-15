@@ -7,7 +7,7 @@ This document preserves the decisions, user preferences, rejected approaches, an
 ## 1. User Preferences & Working Style
 - **Language:** User communicates in Traditional Chinese / Cantonese and English; match the language used in each prompt.
 - **Workflow:** Often uses `/egm-brainstorm`, `/egm-draft`, `/egm-review`, and `/egm-resolve` for structured ideation, design, and implementation.
-- **Release habit:** Likes clear semantic version bumps (`v1.0.1`, `v1.0.2`, `v1.0.3`, `v1.0.4`, `v1.0.5`) with matching Git tags. Sometimes asks to test locally before pushing to GitHub.
+- **Release habit:** Likes clear semantic version bumps (`v1.0.1` → `v1.0.5`+) with matching Git tags. **Standing rule:** after every update, always update both `HANDOFF.md` and `docs/CONVERSATION_CONTEXT.md`, commit, and push to GitHub (`git push origin master --tags`) unless explicitly told to hold off.
 - **Hosting / Usage:** Opens `index.html` directly from local disk (`file://`) in a Chromium-based browser (Chrome/Edge/Brave) as well as via `python -m http.server 8080`.
 - **GitHub Remote:** `https://github.com/ManKO1110/sysadmin-ops-desk.git` (`master` branch). Personal `workspace/` folder is strictly excluded via `.gitignore`.
 

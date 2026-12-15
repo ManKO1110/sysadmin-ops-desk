@@ -30,8 +30,8 @@ Always follow these hard constraints on every change:
 
 5. **Verification & Release Discipline**:
    - Run `node tests/smoke-test.js` after every code change and ensure all checks pass (exit code `0`) before committing.
-   - When bumping versions, update `APP_VERSION` and `#app-version-pill` in `index.html`, fallback `appVersion` in `js/storage.js`, `version` in `tests/smoke-test.js`, and `HANDOFF.md`.
-   - Only push to GitHub when the user asks; if the user wants to test locally first, commit locally without pushing.
+   - When bumping versions, update `APP_VERSION` and `#app-version-pill` in `index.html`, fallback `appVersion` in `js/storage.js`, and `version` in `tests/smoke-test.js`.
+   - **Mandatory Post-Update Sync**: After every project update, ALWAYS update both `HANDOFF.md` and `docs/CONVERSATION_CONTEXT.md` to reflect the latest changes/decisions, commit (and tag if version bumped), and push to GitHub (`git push origin master --tags`) unless the user explicitly asks to hold off pushing.
 
 6. **Context Continuity**:
    - Refer to `HANDOFF.md` and `docs/CONVERSATION_CONTEXT.md` for full architecture history and author preferences.
