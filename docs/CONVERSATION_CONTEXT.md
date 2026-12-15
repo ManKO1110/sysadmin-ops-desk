@@ -31,6 +31,7 @@ This is the single source of truth for both collaborators and Cloud Agents—com
 | `js/snippets.js` | Snippets & Commands library backed by `snippets/*.md` with frontmatter, clickable tag bar with usage counts, language/keyword/tag search, click-to-view full `.md` modal (`Formatted` / `Raw .md` toggle + `Copy` + `Edit`), and verbatim one-click clipboard copy. |
 | `js/utilities.js` | Offline Ops Utilities: IPv4 CIDR/Subnet calculator & splitter (`/0`–`/32`), 5-field Cron parser (next 10 runs), Web Crypto strong password generator (last 20 history, encrypted when Vault is enabled), and zero-dependency YAML syntax/lint checker. |
 | `tests/smoke-test.js` | Zero-dependency Node regression test suite (13 automated checks). |
+| `AGENTS.md` | Root agent bootstrap instructions automatically loaded by Local & Cloud Agents to read project rules and `docs/CONVERSATION_CONTEXT.md`. |
 | `.agent/rules/project-rules.md` | Always-on workspace rules enforced automatically on every agent turn. |
 | `docs/designs/` | Design documents (`liquid-glass-ui.md`, `snippets-module.md`, `v1.0.5-ux-enhancements.md`). |
 

@@ -7,6 +7,9 @@ description: Core architecture, security, portability, and release rules for Sys
 
 Always follow these hard constraints on every change:
 
+0. **Mandatory Session Bootstrap (Auto-Read Context)**:
+   - At the start of every new conversation (both Local and Cloud Agent), automatically read `docs/CONVERSATION_CONTEXT.md` before planning or modifying code so you have full architecture, preferences, and settled/rejected decisions. Never re-ask decisions already recorded there.
+
 1. **Zero-Backend, Zero-Build, 100% Offline**:
    - Strictly pure HTML5, CSS3, and Vanilla JavaScript (ES6+).
    - Never add Node backends, npm runtime dependencies, bundlers (Webpack/Vite), or external CDN links/fonts/icons.
@@ -31,7 +34,11 @@ Always follow these hard constraints on every change:
 5. **Verification & Release Discipline**:
    - Run `node tests/smoke-test.js` after every code change and ensure all checks pass (exit code `0`) before committing.
    - When bumping versions, update `APP_VERSION` and `#app-version-pill` in `index.html`, fallback `appVersion` in `js/storage.js`, and `version` in `tests/smoke-test.js`.
-   - **Mandatory Post-Update Sync**: After every project update, ALWAYS update `docs/CONVERSATION_CONTEXT.md` to reflect the latest changes/decisions, commit (and tag if version bumped), and push to GitHub (`git push origin master --tags`) unless the user explicitly asks to hold off pushing.
+   - **Mandatory Post-Update Sync (Local + GitHub)**: After every project update, ALWAYS:
+     1. Run `node tests/smoke-test.js` (must exit `0`).
+     2. Update `docs/CONVERSATION_CONTEXT.md` (and `README.md` if modules or workspace layout changed) to reflect the latest changes, version, and decisions.
+     3. Commit all changes locally (and create an annotated tag `git tag -a vX.Y.Z -m "Release vX.Y.Z"` if version bumped).
+     4. Push to GitHub (`git push origin master --tags`) so local and GitHub markdown/code stay completely in sync—unless the user explicitly asks to hold off pushing.
 
 6. **Context Continuity**:
    - Refer to `docs/CONVERSATION_CONTEXT.md` for full architecture reference, module contracts, release history, and author preferences.
