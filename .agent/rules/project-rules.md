@@ -1,0 +1,37 @@
+---
+trigger: always_on
+description: Core architecture, security, portability, and release rules for SysAdmin Ops Desk.
+---
+
+# SysAdmin Ops Desk — Project Rules
+
+Always follow these hard constraints on every change:
+
+1. **Zero-Backend, Zero-Build, 100% Offline**:
+   - Strictly pure HTML5, CSS3, and Vanilla JavaScript (ES6+).
+   - Never add Node backends, npm runtime dependencies, bundlers (Webpack/Vite), or external CDN links/fonts/icons.
+   - Load scripts via classic `<script defer src="js/...">` (NOT `<script type="module">`) and never use `fetch()`/`XMLHttpRequest` for local assets so opening `index.html` directly via `file://` works on local drives as well as via `python -m http.server 8080`.
+
+2. **Portable Workspace & Strict POSIX Relative Paths**:
+   - Workspace layout inside any user-mounted folder: `data.json`, `notes/`, `snippets/`, `assets/`.
+   - Never store Base64 images or OS-specific absolute paths (`C:\...`) in Markdown. Save clipboard images to `assets/img_YYYYMMDD_HHMMSS.png` and insert `assets/img_...png`.
+   - Always resolve `assets/...` via `FileHandle` + `URL.createObjectURL()` and revoke old ObjectURLs via `StorageService.revokeAssetUrls()` on note switch, module deactivate, or workspace switch.
+   - Never commit personal `workspace/` folders (excluded in `.gitignore`).
+
+3. **Micro-Kernel & Lifecycle Hygiene**:
+   - Register every tool module via `window.AppKernel.registerModule(...)` wrapped in an IIFE `(() => { 'use strict'; ... })();`.
+   - Wrap all `EventBus` subscriptions, `document` listeners, and timers registered inside `mount(container, ctx)` with `ctx.onCleanup(...)` so switching workspaces never leaks listeners.
+   - Keep `LocalStorageService._normalizeData()` forward- and backward-compatible: sanitize malformed/null records and preserve unknown top-level and per-record fields across versions.
+
+4. **Encrypted Password Vault Security**:
+   - Host passwords and generated password history (when Vault is enabled) must be encrypted via Web Crypto `PBKDF2-SHA256` (`310,000` iterations) + `AES-GCM-256` inside `data.json`'s `vault.secrets`.
+   - Never write plaintext host passwords into `data.inventory` or `Export CSV`.
+   - Fail closed if `crypto.subtle` is unavailable.
+
+5. **Verification & Release Discipline**:
+   - Run `node tests/smoke-test.js` after every code change and ensure all checks pass (exit code `0`) before committing.
+   - When bumping versions, update `APP_VERSION` and `#app-version-pill` in `index.html`, fallback `appVersion` in `js/storage.js`, `version` in `tests/smoke-test.js`, and `HANDOFF.md`.
+   - Only push to GitHub when the user asks; if the user wants to test locally first, commit locally without pushing.
+
+6. **Context Continuity**:
+   - Refer to `HANDOFF.md` and `docs/CONVERSATION_CONTEXT.md` for full architecture history and author preferences.
