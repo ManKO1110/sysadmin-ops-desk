@@ -1,17 +1,18 @@
 # SysAdmin Ops Desk — Project & Conversation Context
 
-**Version:** `v1.0.5`  
-**Repository:** `https://github.com/ManKO1110/sysadmin-ops-desk.git` (`master` branch, tags `v1.0.1` – `v1.0.5`)  
+**Version:** `v1.0.6`  
+**Repository:** `https://github.com/ManKO1110/sysadmin-ops-desk.git` (`master` branch, tags `v1.0.1` – `v1.0.6`)  
 **Stack:** Pure HTML5, CSS3, Vanilla JavaScript (ES6+) — **zero backend, zero npm/build steps, zero external CDN dependencies (100% offline)**.
 
-This is the single source of truth for both collaborators and Cloud Agents—combining architecture reference, module contracts, author preferences, settled/rejected product decisions, and release history (`v1.0.0` → `v1.0.5`).
+This is the single source of truth for both collaborators and Cloud Agents—combining architecture reference, module contracts, author preferences, settled/rejected product decisions, and release history (`v1.0.0` → `v1.0.6`).
 
 ---
 
 ## 1. Author Preferences & Working Style
+- **Author Name (for design docs/briefs):** `Edmund KO`
 - **Language:** User communicates in Traditional Chinese / Cantonese and English; match the language used in each prompt.
 - **Workflow:** Frequently uses `/egm-brainstorm`, `/egm-draft`, `/egm-review`, and `/egm-resolve` for structured ideation, design, and implementation.
-- **Release & Sync Habit:** Clear semantic version bumps (`v1.0.1` → `v1.0.5`+) with matching Git tags. **Standing rule:** after every update, always update `docs/CONVERSATION_CONTEXT.md`, run `node tests/smoke-test.js`, commit, and push to GitHub (`git push origin master --tags`) unless explicitly told to hold off.
+- **Release & Sync Habit:** Clear semantic version bumps (`v1.0.1` → `v1.0.6`+) with matching Git tags. **Standing rule:** after every update, always update `docs/CONVERSATION_CONTEXT.md`, run `node tests/smoke-test.js`, commit, and push to GitHub (`git push origin master --tags`) unless explicitly told to hold off.
 - **Runtime:** Opens `index.html` directly from local disk (`file://`) in a Chromium-based browser (Chrome/Edge/Brave) as well as via `python -m http.server 8080`.
 - **Workspace Privacy:** Personal `workspace/` folders are excluded via `.gitignore` and must never be committed.
 
@@ -21,8 +22,8 @@ This is the single source of truth for both collaborators and Cloud Agents—com
 
 | File | Responsibility |
 | --- | --- |
-| `index.html` | App shell, top status/sync bar, Vault status button (`Setup Vault` / `Vault Locked` / `Vault Unlocked`), collapsible `MODULES` sidebar, Dark/Light Liquid Glass theme toggle, modal (`default` + `modal-lg`) / toast / vault-dialog helpers, `EventBus`, and `AppKernel` micro-kernel (module error boundaries + `ctx.onCleanup` lifecycle). |
-| `style.css` | Dark Glass / Light Glass CSS variables (`:root` and `:root[data-theme="light"]`), responsive layout, Kanban, Inventory table, collapsible sidebar, Notion-style block editor + folder tree, Snippets cards/viewer, and Ops Utilities styling. |
+| `index.html` | App shell with full-height collapsible left sidebar (`Ops Desk` brand + clickable Workspace selector card + `MODULES` nav + footer), inset rounded main stage with dynamic breadcrumb/title canvas header, Save/Vault status pills, soft lime `Connect / Switch` pill, circular Light/Dark theme toggle (Light default), inline offline SVG favicon, modal (`default` + `modal-lg`) / toast / vault-dialog helpers, `EventBus`, and `AppKernel` micro-kernel (module error boundaries + `ctx.onCleanup` lifecycle). |
+| `style.css` | Warm Paper & Forest Teal Light theme (default `:root` / `:root[data-theme="light"]`) + harmonized Dark Slate-Forest theme (`:root[data-theme="dark"]`), full-height sidebar + inset rounded main sheet layout, deep forest-teal primary CTA, dark charcoal segmented controls, warm cream callout banners, pastel dot-badge status pills, responsive mobile slide-over drawer, and module styles. |
 | `js/storage.js` | `LocalStorageService`: `showDirectoryPicker`, IndexedDB last-handle reconnect, `data.json` read/write + serialized debounced write queue, forward/backward schema normalization & corrupt JSON backup recovery, Web Crypto AES-GCM-256 Vault (`setupVault`, `unlockVault`, `lockVault`, `changeVaultPassword`, `getHostPassword`, `setHostPassword`), recursive `notes/` CRUD + move (`listNotesTree`, `createFolder`, `deleteFolder`, `moveNote`), `snippets/` frontmatter Markdown CRUD (`listSnippets`, `readSnippetRaw`, `saveSnippet`, `deleteSnippet`), `assets/` blob writing, and ObjectURL caching/revocation. |
 | `js/dashboard.js` | Overview KPIs (P1/Urgent, In Progress, Done, Inventory + 30-day expiry count), dynamic environment breakdown, expiring warranty/cert alerts, quick-launch SSH hosts, recent notes, and first-run `Load Sample Ops Data` action. |
 | `js/tasks.js` | 3-column Kanban board (`Todo`, `In Progress`, `Done`), `P1`–`P4` priorities, linked hostname tags (jump to Inventory), due dates with overdue alerts, drag-and-drop, quick move buttons, and large (`modal-lg`) New/Edit Task modal. |
@@ -30,7 +31,7 @@ This is the single source of truth for both collaborators and Cloud Agents—com
 | `js/notes.js` | Notion-style block Markdown editor (`Blocks` / `Raw .md` toggle), collapsible `notes/` folder tree view, drag-and-drop & `Move` modal for moving `.md` files across folders, `/` slash command palette (`↑`/`↓`/`Enter`/`Esc`), live Markdown shortcuts (`#`, `##`, `###`, `-`, `1.`, `[]`, `>`, `---`, ```` ``` ````), drag-reorder blocks, editable pipe tables, code blocks with language selector & `Copy`, and `Ctrl+V` clipboard image capture to `assets/`. |
 | `js/snippets.js` | Snippets & Commands library backed by `snippets/*.md` with frontmatter, clickable tag bar with usage counts, language/keyword/tag search, click-to-view full `.md` modal (`Formatted` / `Raw .md` toggle + `Copy` + `Edit`), and verbatim one-click clipboard copy. |
 | `js/utilities.js` | Offline Ops Utilities: IPv4 CIDR/Subnet calculator & splitter (`/0`–`/32`), 5-field Cron parser (next 10 runs), Web Crypto strong password generator (last 20 history, encrypted when Vault is enabled), and zero-dependency YAML syntax/lint checker. |
-| `tests/smoke-test.js` | Zero-dependency Node regression test suite (13 automated checks). |
+| `tests/smoke-test.js` | Zero-dependency Node regression test suite (14 automated checks, including shell DOM contracts, version sync, and offline CSS integrity). |
 | `AGENTS.md` | Root agent bootstrap instructions automatically loaded by Local & Cloud Agents to read project rules and `docs/CONVERSATION_CONTEXT.md`. |
 | `.agent/rules/project-rules.md` | Always-on workspace rules enforced automatically on every agent turn. |
 | `docs/designs/` | Design documents (`liquid-glass-ui.md`, `snippets-module.md`, `v1.0.5-ux-enhancements.md`). |
@@ -68,7 +69,7 @@ This is the single source of truth for both collaborators and Cloud Agents—com
 
 ## 4. Settled Product Decisions & Rejected Approaches
 
-- **UI & Shell:** Dark/Light Liquid Glass theme (`opsdesk_theme`), collapsible `58px` icon-rail `MODULES` sidebar (`opsdesk_sidebar_collapsed`), and `{ size: 'lg' }` (`min(780px, 94vw)`) modals for Task/Host/Snippet dialogs.
+- **UI & Shell (Updated `v1.0.6`):** Replaced Liquid Glass translucent blur with a warm-minimalist **Warm Paper & Forest Teal** Light theme (default when `opsdesk_theme` is unset) paired with a harmonized **Dark Slate-Forest** theme. Outer shell uses a full-height warm stone sidebar (`240px`, collapsible to `64px` icon rail via `opsdesk_sidebar_collapsed`) with an embedded clickable Workspace selector card, and an inset rounded white main stage (`border-radius: 18px`) holding the dynamic module header and view area. Primary actions use deep forest teal (`#155e57`), top-right workspace switch uses soft lime (`#dcf28e`), segmented controls use dark charcoal active pills (`#181b19`), callouts use warm cream (`#fdf6e7`), and priority/environment badges use pastel dot-pills. Modals support `{ size: 'lg' }` (`min(780px, 94vw)`).
 - **Inventory — `Notes` Hidden, `System` Rejected:** `Notes` column is hidden from the main table (kept in modal & CSV). Adding a `System` field was explicitly dropped by the user because `Environment` + `Tags` already cover host grouping.
 - **Snippets Format & Copy:** Standalone Markdown files with YAML-style frontmatter (`snippets/<slug>.md`, dynamic fence lengths) — rejected `data.json` array and raw-script + `_index.json` sidecar. **Verbatim one-click Copy only** — rejected `{{var}}` interpolation to avoid colliding with Docker `--format '{{.Names}}'`, Go templates, and Ansible. Viewer modal defaults to **Formatted** with a **Raw `.md`** toggle + `Edit` button.
 - **Encrypted Password Vault Scope & UX:** Encrypts **only** `hostPasswords` and `passwordHistory` (`PBKDF2-SHA256` 310,000 iterations + `AES-GCM-256` in `data.json` `vault.secrets`) — rejected full-workspace encryption so `notes/*.md`, `snippets/*.md`, and host metadata remain readable outside the app. Users browse normally and unlock on demand when viewing/copying/editing secrets; auto-locks after 15 minutes idle. Existing workspaces without a master password continue working until opted in (`Setup Vault` migrates plaintext `passwordHistory` automatically). `Export CSV` never includes passwords.
@@ -77,7 +78,7 @@ This is the single source of truth for both collaborators and Cloud Agents—com
 
 ## 5. Run, Test & Release Checklist
 - **Run locally:** Double-click `index.html` from a local drive in Chrome/Edge/Brave (`file://`), or run `python -m http.server 8080` and open `http://localhost:8080`.
-- **Mandatory verification:** Run `node tests/smoke-test.js` (`All 13 smoke tests passed`, exit code `0`).
+- **Mandatory verification:** Run `node tests/smoke-test.js` (`All 14 smoke tests passed`, exit code `0`).
 - **Release steps:**
   1. If bumping version: update `APP_VERSION` & `#app-version-pill` in `index.html`, fallback `appVersion` in `js/storage.js`, and `version` in `tests/smoke-test.js`.
   2. Keep `LocalStorageService._normalizeData()` forward- and backward-compatible.
@@ -96,3 +97,4 @@ This is the single source of truth for both collaborators and Cloud Agents—com
 - `v1.0.3` (`c0f3cf8`) — Ops Utilities module (`js/utilities.js`: CIDR, Cron, Strong Password Gen + 20 history, YAML Lint).
 - `v1.0.4` (`e3fd3f2`) — Web Crypto AES-GCM-256 Encrypted Password Vault for host passwords & password history.
 - `v1.0.5` (`29facb0`) — Larger Task/Host/Snippet modals (`modal-lg`), `/` slash menu keyboard fix (`↑`/`↓`/`Enter`/`Esc`), and Snippet full-content viewer (`Formatted` / `Raw .md` + `Edit`).
+- `v1.0.6` — Warm Paper & Forest Teal UI + Light theme redesign (full-height warm stone sidebar + workspace selector card, inset rounded white canvas, harmonized Dark Slate-Forest mode, Light theme default, offline SVG favicon, and shell/CSS smoke test check 14).

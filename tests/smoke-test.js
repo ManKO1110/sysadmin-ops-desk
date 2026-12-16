@@ -106,7 +106,7 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.5',
+    version: '1.0.6',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
     setStorageService(svc) { this.storage = svc; },
@@ -474,6 +474,39 @@ async function runTests() {
     await storage.unlockVault('RotatedMaster!2027');
     assert.strictEqual(storage.getHostPassword(savedHost.id), 'SuperSecretHostPwd!99');
     storage.lockVault('manual');
+  });
+
+  await test('14. Shell DOM contracts, version sync, and offline CSS theme integrity', async () => {
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const css = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
+    const storageSrc = fs.readFileSync(path.join(ROOT, 'js', 'storage.js'), 'utf8');
+
+    const appVerMatch = html.match(/const APP_VERSION = '([^']+)';/);
+    const pillVerMatch = html.match(/id="app-version-pill"[^>]*>v([^<]+)</);
+    assert.ok(appVerMatch && pillVerMatch, 'Missing version markers in index.html');
+    assert.strictEqual(appVerMatch[1], pillVerMatch[1], 'APP_VERSION and #app-version-pill mismatch');
+    assert.ok(storageSrc.includes(`'${appVerMatch[1]}'`), 'Fallback appVersion in js/storage.js out of sync');
+
+    const requiredIds = [
+      'app-shell', 'sidebar', 'sidebar-nav', 'sidebar-collapse-btn', 'sidebar-toggle-btn',
+      'workspace-status-pill', 'workspace-folder-name', 'save-status-pill', 'save-status-text',
+      'vault-status-btn', 'theme-toggle-btn', 'theme-toggle-icon', 'theme-toggle-label',
+      'connect-workspace-btn', 'reconnect-workspace-btn', 'onboarding-connect-btn',
+      'onboarding-reconnect-btn', 'workspace-onboarding', 'module-mount', 'modal-backdrop',
+      'modal-dialog', 'modal-title', 'modal-body', 'modal-close-btn', 'toast-container'
+    ];
+    for (const id of requiredIds) {
+      assert.ok(html.includes(`id="${id}"`), `Missing required shell DOM id="${id}" in index.html`);
+    }
+
+    // Balanced braces & offline constraint in style.css
+    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const opens = (strippedCss.match(/\{/g) || []).length;
+    const closes = (strippedCss.match(/\}/g) || []).length;
+    assert.strictEqual(opens, closes, `Unbalanced CSS braces: {=${opens}, }=${closes}`);
+    assert.ok(css.includes(':root[data-theme="light"]'), 'Missing light theme token block');
+    assert.ok(css.includes(':root[data-theme="dark"]'), 'Missing dark theme token block');
+    assert.strictEqual(/url\(\s*['"]?https?:/i.test(css), false, 'External URL found in style.css');
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);

@@ -4,71 +4,52 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SysAdmin Ops Desk — Local-First Workspace</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23155e57'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='700' font-size='14' fill='%23ffffff'%3E%3E_%3C/text%3E%3C/svg%3E">
   <script>
     (() => {
       try {
         const savedTheme = localStorage.getItem('opsdesk_theme');
-        if (savedTheme === 'light' || savedTheme === 'dark') {
-          document.documentElement.dataset.theme = savedTheme;
-        }
-      } catch (_) {}
+        document.documentElement.dataset.theme = savedTheme === 'dark' ? 'dark' : 'light';
+      } catch (_) {
+        document.documentElement.dataset.theme = 'light';
+      }
     })();
   </script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div id="app-shell" class="app-shell">
-    <!-- Top Persistent Workspace Status Bar -->
-    <header class="topbar" role="banner">
-      <div class="topbar-left">
-        <button id="sidebar-toggle-btn" class="icon-btn mobile-only" type="button" aria-label="Toggle navigation">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-        </button>
-        <div class="brand">
-          <span class="brand-glyph" aria-hidden="true">&gt;_</span>
-          <span class="brand-name">SysAdmin Ops Desk</span>
-          <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.5</span>
-        </div>
-      </div>
-
-      <div class="topbar-center">
-        <div id="workspace-status-pill" class="status-pill status-disconnected" title="Current mounted local folder">
-          <span class="status-dot"></span>
-          <span id="workspace-folder-name">No Workspace Connected</span>
-        </div>
-        <div id="save-status-pill" class="save-pill" title="data.json sync state">
-          <span id="save-status-icon" class="save-dot"></span>
-          <span id="save-status-text">Standby</span>
-        </div>
-        <button id="vault-status-btn" class="btn btn-xs hidden" type="button" title="Encrypted password vault status">
-          Vault
-        </button>
-      </div>
-
-      <div class="topbar-right">
-        <button id="theme-toggle-btn" class="btn btn-secondary" type="button" title="Switch between Dark Glass and Light Glass mode" aria-label="Toggle Dark or Light Glass theme">
-          <span id="theme-toggle-icon" aria-hidden="true"></span>
-          <span id="theme-toggle-label">Light</span>
-        </button>
-        <button id="reconnect-workspace-btn" class="btn btn-secondary hidden" type="button" title="Re-authorize previously mounted workspace folder">
-          Reconnect
-        </button>
-        <button id="connect-workspace-btn" class="btn btn-primary" type="button">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span>Connect / Switch Workspace</span>
-        </button>
-      </div>
-    </header>
-
-    <!-- Main Workspace Layout -->
+    <!-- Main Workspace Layout: Full-Height Sidebar + Inset Main Sheet -->
     <div class="workspace-body">
       <!-- Sidebar Navigation -->
       <aside id="sidebar" class="sidebar" role="navigation" aria-label="Workspace modules">
+        <div class="sidebar-brand-row">
+          <div class="brand">
+            <span class="brand-glyph" aria-hidden="true">&gt;_</span>
+            <span class="brand-name">Ops Desk</span>
+            <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.6</span>
+          </div>
+          <button id="sidebar-collapse-btn" class="icon-btn sidebar-collapse-btn" type="button" aria-label="Collapse modules panel" title="Collapse Modules Panel">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          </button>
+        </div>
+
+        <!-- Workspace Selector Card -->
+        <button id="workspace-status-pill" class="workspace-card status-disconnected" type="button" title="Current mounted local folder — click to connect or switch">
+          <span class="workspace-card-badge" aria-hidden="true">
+            <span class="status-dot"></span>
+          </span>
+          <span class="workspace-card-info">
+            <span id="workspace-folder-name" class="workspace-card-name">No Workspace</span>
+            <span id="workspace-card-sub" class="workspace-card-sub">Click to mount folder</span>
+          </span>
+          <span class="workspace-card-chevron" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+          </span>
+        </button>
+
         <div class="sidebar-header">
           <span class="sidebar-section-label">MODULES</span>
-          <button id="sidebar-collapse-btn" class="icon-btn sidebar-collapse-btn" type="button" aria-label="Collapse modules panel" title="Collapse Modules Panel">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-          </button>
         </div>
         <nav id="sidebar-nav" class="sidebar-nav"></nav>
 
@@ -88,48 +69,88 @@
         </div>
       </aside>
 
-      <!-- Module View Container -->
-      <main id="main-content" class="main-content" role="main">
-        <!-- Empty / Disconnected Onboarding State -->
-        <section id="workspace-onboarding" class="onboarding-panel">
-          <div class="onboarding-card">
-            <div class="onboarding-badge">LOCAL-FIRST • ZERO-DEPENDENCY • PORTABLE</div>
-            <h1>Mount Your Portable SysAdmin Workspace</h1>
-            <p class="onboarding-desc">
-              Select any local directory on this machine. Ops Desk will automatically initialize
-              <code>data.json</code>, <code>notes/</code>, and <code>assets/</code> inside that folder with
-              strict POSIX relative paths so you can sync or copy it across Windows, macOS, and Linux with zero broken links.
-            </p>
+      <!-- Mobile Sidebar Backdrop -->
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
 
-            <div id="fs-api-warning" class="alert alert-danger hidden">
-              <strong>File System Access API Unavailable:</strong>
-              Your current browser or context does not support <code>window.showDirectoryPicker</code>.
-              Please open <code>index.html</code> from a local drive (or via <code>http://localhost:8080</code> / HTTPS) in a Chromium-based browser (Chrome, Edge, Brave).
+      <!-- Inset Rounded Main Stage -->
+      <div class="main-stage">
+        <!-- Canvas Top Bar -->
+        <header class="topbar" role="banner">
+          <div class="topbar-left">
+            <button id="sidebar-toggle-btn" class="icon-btn mobile-only" type="button" aria-label="Toggle navigation">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
+            <div class="stage-heading">
+              <span class="stage-breadcrumb" id="stage-breadcrumb">SysAdmin Ops Desk</span>
+              <span class="stage-title" id="stage-title">Workspace</span>
             </div>
+          </div>
 
-            <div class="onboarding-actions">
-              <button id="onboarding-connect-btn" class="btn btn-primary btn-lg" type="button">
-                Select Workspace Folder
-              </button>
-              <button id="onboarding-reconnect-btn" class="btn btn-secondary btn-lg hidden" type="button">
-                Reconnect Last Folder
-              </button>
+          <div class="topbar-right">
+            <div id="save-status-pill" class="save-pill" title="data.json sync state">
+              <span id="save-status-icon" class="save-dot"></span>
+              <span id="save-status-text">Standby</span>
             </div>
+            <button id="vault-status-btn" class="btn btn-xs hidden" type="button" title="Encrypted password vault status">
+              Vault
+            </button>
+            <button id="reconnect-workspace-btn" class="btn btn-secondary btn-sm hidden" type="button" title="Re-authorize previously mounted workspace folder">
+              Reconnect
+            </button>
+            <button id="connect-workspace-btn" class="btn btn-lime btn-sm" type="button">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>Connect / Switch</span>
+            </button>
+            <button id="theme-toggle-btn" class="icon-btn theme-toggle-circle" type="button" title="Switch between Light and Dark mode" aria-label="Toggle Light or Dark theme">
+              <span id="theme-toggle-icon" aria-hidden="true"></span>
+              <span id="theme-toggle-label" class="sr-only">Dark</span>
+            </button>
+          </div>
+        </header>
 
-            <div class="structure-preview">
-              <div class="structure-title">Initialized Folder Layout</div>
-              <pre class="mono">my-ops-workspace/
+        <!-- Module View Container -->
+        <main id="main-content" class="main-content" role="main">
+          <!-- Empty / Disconnected Onboarding State -->
+          <section id="workspace-onboarding" class="onboarding-panel">
+            <div class="onboarding-card">
+              <div class="onboarding-badge">LOCAL-FIRST • ZERO-DEPENDENCY • PORTABLE</div>
+              <h1>Mount Your Portable SysAdmin Workspace</h1>
+              <p class="onboarding-desc">
+                Select any local directory on this machine. Ops Desk will automatically initialize
+                <code>data.json</code>, <code>notes/</code>, and <code>assets/</code> inside that folder with
+                strict POSIX relative paths so you can sync or copy it across Windows, macOS, and Linux with zero broken links.
+              </p>
+
+              <div id="fs-api-warning" class="alert alert-danger hidden">
+                <strong>File System Access API Unavailable:</strong>
+                Your current browser or context does not support <code>window.showDirectoryPicker</code>.
+                Please open <code>index.html</code> from a local drive (or via <code>http://localhost:8080</code> / HTTPS) in a Chromium-based browser (Chrome, Edge, Brave).
+              </div>
+
+              <div class="onboarding-actions">
+                <button id="onboarding-connect-btn" class="btn btn-primary btn-lg" type="button">
+                  Select Workspace Folder
+                </button>
+                <button id="onboarding-reconnect-btn" class="btn btn-secondary btn-lg hidden" type="button">
+                  Reconnect Last Folder
+                </button>
+              </div>
+
+              <div class="structure-preview">
+                <div class="structure-title">Initialized Folder Layout</div>
+                <pre class="mono">my-ops-workspace/
 ├── data.json        # Tasks, Inventory, Settings &amp; Schema Meta
 ├── notes/           # Portable Markdown (.md) runbooks &amp; folders
 ├── snippets/        # Tagged code snippets &amp; commands (.md)
 └── assets/          # Clipboard images (img_YYYYMMDD_HHMMSS.png)</pre>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <!-- Dynamic Active Module Mount Point -->
-        <div id="module-mount" class="module-mount hidden"></div>
-      </main>
+          <!-- Dynamic Active Module Mount Point -->
+          <div id="module-mount" class="module-mount hidden"></div>
+        </main>
+      </div>
     </div>
 
     <!-- Global Toast Notification Container -->
@@ -152,7 +173,7 @@
     (() => {
       'use strict';
 
-      const APP_VERSION = '1.0.5';
+      const APP_VERSION = '1.0.6';
 
       /**
        * Lightweight decoupled EventBus for inter-module communication.
@@ -720,6 +741,7 @@
         const sidebarToggle = document.getElementById('sidebar-toggle-btn');
         const sidebarCollapseBtn = document.getElementById('sidebar-collapse-btn');
         const sidebar = document.getElementById('sidebar');
+        const sidebarBackdrop = document.getElementById('sidebar-backdrop');
         const themeToggleBtn = document.getElementById('theme-toggle-btn');
         const themeToggleIcon = document.getElementById('theme-toggle-icon');
         const themeToggleLabel = document.getElementById('theme-toggle-label');
@@ -727,6 +749,9 @@
         const modalBackdrop = document.getElementById('modal-backdrop');
         const statusPill = document.getElementById('workspace-status-pill');
         const folderNameEl = document.getElementById('workspace-folder-name');
+        const workspaceSubEl = document.getElementById('workspace-card-sub');
+        const stageBreadcrumbEl = document.getElementById('stage-breadcrumb');
+        const stageTitleEl = document.getElementById('stage-title');
         const saveStatusPill = document.getElementById('save-status-pill');
         const saveStatusText = document.getElementById('save-status-text');
         const vaultStatusBtn = document.getElementById('vault-status-btn');
@@ -737,30 +762,32 @@
           fsWarning.classList.remove('hidden');
         }
 
-        // Theme (Dark Glass / Light Glass mode) initialization & toggle
-        const SUN_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
-        const MOON_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+        // Theme (Warm Light / Dark mode) initialization & toggle
+        const SUN_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+        const MOON_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
         const applyTheme = (theme) => {
-          const normalized = theme === 'light' ? 'light' : 'dark';
+          const normalized = theme === 'dark' ? 'dark' : 'light';
           document.documentElement.dataset.theme = normalized;
           try { localStorage.setItem('opsdesk_theme', normalized); } catch (_) {}
           if (normalized === 'light') {
             themeToggleIcon.innerHTML = MOON_ICON;
             themeToggleLabel.textContent = 'Dark';
-            themeToggleBtn.title = 'Switch to Dark Glass mode';
+            themeToggleBtn.title = 'Switch to Dark mode';
+            themeToggleBtn.setAttribute('aria-label', 'Switch to Dark mode');
           } else {
             themeToggleIcon.innerHTML = SUN_ICON;
             themeToggleLabel.textContent = 'Light';
-            themeToggleBtn.title = 'Switch to Light Glass mode';
+            themeToggleBtn.title = 'Switch to Light mode';
+            themeToggleBtn.setAttribute('aria-label', 'Switch to Light mode');
           }
           bus.emit('ui:theme-changed', { theme: normalized });
         };
 
-        applyTheme(document.documentElement.dataset.theme || 'dark');
+        applyTheme(document.documentElement.dataset.theme || 'light');
 
         themeToggleBtn.addEventListener('click', () => {
-          const current = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+          const current = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
           const next = current === 'light' ? 'dark' : 'light';
           applyTheme(next);
           if (kernel.storage && kernel.storage.isConnected()) {
@@ -769,13 +796,13 @@
         });
 
         // Sidebar collapse / expand (MODULES panel)
-        const CHEVRON_LEFT = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';
-        const CHEVRON_RIGHT = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+        const PANEL_COLLAPSE_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>';
+        const PANEL_EXPAND_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="13 9 16 12 13 15"/></svg>';
 
         const applySidebarCollapsed = (collapsed) => {
           const isCollapsed = Boolean(collapsed);
           sidebar.classList.toggle('collapsed', isCollapsed);
-          sidebarCollapseBtn.innerHTML = isCollapsed ? CHEVRON_RIGHT : CHEVRON_LEFT;
+          sidebarCollapseBtn.innerHTML = isCollapsed ? PANEL_EXPAND_ICON : PANEL_COLLAPSE_ICON;
           sidebarCollapseBtn.title = isCollapsed ? 'Expand Modules Panel' : 'Collapse Modules Panel';
           sidebarCollapseBtn.setAttribute('aria-label', isCollapsed ? 'Expand modules panel' : 'Collapse modules panel');
           sidebarCollapseBtn.setAttribute('aria-expanded', String(!isCollapsed));
@@ -793,17 +820,32 @@
           applySidebarCollapsed(!sidebar.classList.contains('collapsed'));
         });
 
+        const setMobileSidebarOpen = (open) => {
+          sidebar.classList.toggle('open', open);
+          if (sidebarBackdrop) {
+            sidebarBackdrop.classList.toggle('hidden', !open);
+          }
+        };
+
         sidebarToggle.addEventListener('click', () => {
-          sidebar.classList.toggle('open');
+          setMobileSidebarOpen(!sidebar.classList.contains('open'));
         });
+
+        if (sidebarBackdrop) {
+          sidebarBackdrop.addEventListener('click', () => setMobileSidebarOpen(false));
+        }
 
         modalCloseBtn.addEventListener('click', () => kernel.closeModal());
         modalBackdrop.addEventListener('click', (e) => {
           if (e.target === modalBackdrop) kernel.closeModal();
         });
         document.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape' && !modalBackdrop.classList.contains('hidden')) {
-            kernel.closeModal();
+          if (e.key === 'Escape') {
+            if (!modalBackdrop.classList.contains('hidden')) {
+              kernel.closeModal();
+            } else if (sidebar.classList.contains('open')) {
+              setMobileSidebarOpen(false);
+            }
           }
         });
 
@@ -828,6 +870,7 @@
         };
 
         connectBtn.addEventListener('click', handleConnect);
+        statusPill.addEventListener('click', handleConnect);
         onboardingConnectBtn.addEventListener('click', handleConnect);
         reconnectBtn.addEventListener('click', handleReconnect);
         onboardingReconnectBtn.addEventListener('click', handleReconnect);
@@ -857,11 +900,22 @@
         bus.on('vault:unlocked', updateVaultButton);
         bus.on('vault:locked', updateVaultButton);
 
+        // Update canvas header when navigating modules
+        bus.on('kernel:navigated', ({ moduleId }) => {
+          setMobileSidebarOpen(false);
+          const mod = kernel.modules.get(moduleId);
+          if (mod && stageTitleEl) {
+            stageTitleEl.textContent = mod.title;
+          }
+        });
+
         // Status bar event bindings
         bus.on('workspace:connected', ({ name, data }) => {
           statusPill.classList.remove('status-disconnected');
           statusPill.classList.add('status-connected');
           folderNameEl.textContent = name;
+          if (workspaceSubEl) workspaceSubEl.textContent = 'Local-First • Connected';
+          if (stageBreadcrumbEl) stageBreadcrumbEl.textContent = name;
           reconnectBtn.classList.add('hidden');
           onboardingReconnectBtn.classList.add('hidden');
           saveStatusText.textContent = 'Synced';

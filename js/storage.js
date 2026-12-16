@@ -66,7 +66,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.5',
+          appVersion: this.kernel ? this.kernel.version : '1.0.6',
           createdAt: now,
           updatedAt: now,
           revision: 1
@@ -125,7 +125,7 @@
           ...defaults.meta,
           ...(parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta) ? parsed.meta : {}),
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.5'
+          appVersion: this.kernel ? this.kernel.version : '1.0.6'
         },
         settings: {
           ...defaults.settings,
