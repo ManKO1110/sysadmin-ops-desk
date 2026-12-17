@@ -106,7 +106,7 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.6',
+    version: '1.0.7',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
     setStorageService(svc) { this.storage = svc; },
@@ -507,6 +507,10 @@ async function runTests() {
     assert.ok(css.includes(':root[data-theme="light"]'), 'Missing light theme token block');
     assert.ok(css.includes(':root[data-theme="dark"]'), 'Missing dark theme token block');
     assert.strictEqual(/url\(\s*['"]?https?:/i.test(css), false, 'External URL found in style.css');
+
+    // v1.0.7 shell contracts: centered topbar & opt-in modal backdrop close
+    assert.ok(html.includes('class="topbar-center"'), 'Missing .topbar-center container in index.html');
+    assert.ok(html.includes('_modalCloseOnBackdrop'), 'Missing _modalCloseOnBackdrop guard in index.html');
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);

@@ -27,7 +27,7 @@
           <div class="brand">
             <span class="brand-glyph" aria-hidden="true">&gt;_</span>
             <span class="brand-name">Ops Desk</span>
-            <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.6</span>
+            <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.0.7</span>
           </div>
           <button id="sidebar-collapse-btn" class="icon-btn sidebar-collapse-btn" type="button" aria-label="Collapse modules panel" title="Collapse Modules Panel">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
@@ -86,7 +86,7 @@
             </div>
           </div>
 
-          <div class="topbar-right">
+          <div class="topbar-center">
             <div id="save-status-pill" class="save-pill" title="data.json sync state">
               <span id="save-status-icon" class="save-dot"></span>
               <span id="save-status-text">Standby</span>
@@ -101,6 +101,9 @@
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
               <span>Connect / Switch</span>
             </button>
+          </div>
+
+          <div class="topbar-right">
             <button id="theme-toggle-btn" class="icon-btn theme-toggle-circle" type="button" title="Switch between Light and Dark mode" aria-label="Toggle Light or Dark theme">
               <span id="theme-toggle-icon" aria-hidden="true"></span>
               <span id="theme-toggle-label" class="sr-only">Dark</span>
@@ -173,7 +176,7 @@
     (() => {
       'use strict';
 
-      const APP_VERSION = '1.0.6';
+      const APP_VERSION = '1.0.7';
 
       /**
        * Lightweight decoupled EventBus for inter-module communication.
@@ -489,6 +492,7 @@
           const dialog = document.getElementById('modal-dialog');
           const titleEl = document.getElementById('modal-title');
           const bodyEl = document.getElementById('modal-body');
+          this._modalCloseOnBackdrop = Boolean(options && options.closeOnBackdrop === true);
           if (dialog) {
             dialog.classList.toggle('modal-lg', options && options.size === 'lg');
           }
@@ -508,6 +512,7 @@
           const backdrop = document.getElementById('modal-backdrop');
           const dialog = document.getElementById('modal-dialog');
           const bodyEl = document.getElementById('modal-body');
+          this._modalCloseOnBackdrop = false;
           backdrop.classList.add('hidden');
           if (dialog) dialog.classList.remove('modal-lg');
           bodyEl.innerHTML = '';
@@ -835,9 +840,16 @@
           sidebarBackdrop.addEventListener('click', () => setMobileSidebarOpen(false));
         }
 
+        let backdropMouseDown = false;
         modalCloseBtn.addEventListener('click', () => kernel.closeModal());
+        modalBackdrop.addEventListener('mousedown', (e) => {
+          backdropMouseDown = (e.target === modalBackdrop);
+        });
         modalBackdrop.addEventListener('click', (e) => {
-          if (e.target === modalBackdrop) kernel.closeModal();
+          if (kernel._modalCloseOnBackdrop && backdropMouseDown && e.target === modalBackdrop) {
+            kernel.closeModal();
+          }
+          backdropMouseDown = false;
         });
         document.addEventListener('keydown', (e) => {
           if (e.key === 'Escape') {

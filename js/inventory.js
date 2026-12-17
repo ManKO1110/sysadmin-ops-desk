@@ -62,8 +62,12 @@
       this._ctx = ctx;
       this._filters = { search: '', env: 'ALL', expiringOnly: false };
       this._revealedHostIds = new Set();
+      this._selectedHostIds = new Set();
+      this._isBulkUpdating = false;
 
       ctx.onCleanup(ctx.bus.on('inventory:updated', () => {
+        if (this._isBulkUpdating) return;
+        this._pruneSelectedHosts();
         if (ctx.kernel.activeModuleId === MODULE_ID && ctx.storage.isConnected()) {
           this.refreshEnvFilterOptions();
           this.renderTable();
@@ -82,6 +86,18 @@
       }));
     },
 
+    _pruneSelectedHosts() {
+      const storage = this._ctx?.storage;
+      if (!storage || !storage.isConnected()) {
+        this._selectedHostIds.clear();
+        return;
+      }
+      const existingIds = new Set(storage.getInventory().map((h) => h.id));
+      for (const id of Array.from(this._selectedHostIds)) {
+        if (!existingIds.has(id)) this._selectedHostIds.delete(id);
+      }
+    },
+
     onActivate(container, ctx) {
       this._container = container;
       this._ctx = ctx;
@@ -93,6 +109,7 @@
           this._filters.expiringOnly = true;
         }
       }
+      this._pruneSelectedHosts();
       this.renderShell();
       this.renderTable();
       if (ctx.params && ctx.params.openNewModal) {
@@ -109,7 +126,7 @@
         <div class="view-header">
           <div>
             <h1 class="view-title">IT Asset &amp; Host Inventory</h1>
-            <p class="view-subtitle">Searchable infrastructure registry with custom environments, tags, SSH launch, and CSV export</p>
+            <p class="view-subtitle">Click any row to edit &bull; Select multiple hosts for bulk edit &bull; Custom environments, tags, SSH launch &amp; CSV export</p>
           </div>
           <div class="toolbar">
             <input id="inv-search" class="input" style="width:230px" type="search" placeholder="Search host, IP, OS, #tag..." value="${kernel.escapeHtml(this._filters.search)}">
@@ -126,10 +143,20 @@
             <button id="inv-add-btn" class="btn btn-primary" type="button">+ Add Host</button>
           </div>
         </div>
+        <div id="inv-bulk-bar" class="inv-bulk-bar hidden">
+          <span id="inv-bulk-count" class="inv-bulk-count">0 selected</span>
+          <div class="inv-bulk-actions">
+            <button id="inv-bulk-edit-btn" class="btn btn-primary btn-sm" type="button">Bulk Edit</button>
+            <button id="inv-bulk-clear-btn" class="btn btn-secondary btn-sm" type="button">Clear Selection</button>
+          </div>
+        </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
+                <th class="inv-select-cell">
+                  <input id="inv-select-all" type="checkbox" aria-label="Select all visible hosts" title="Select all visible hosts">
+                </th>
                 <th>Hostname</th>
                 <th>IP Address</th>
                 <th>SSH User</th>
@@ -150,6 +177,7 @@
       const searchEl = this._container.querySelector('#inv-search');
       const envEl = this._container.querySelector('#inv-env-filter');
       const expEl = this._container.querySelector('#inv-expiring-toggle');
+      const selectAllEl = this._container.querySelector('#inv-select-all');
 
       searchEl.addEventListener('input', () => {
         this._filters.search = searchEl.value;
@@ -164,9 +192,54 @@
         this.renderTable();
       });
 
+      selectAllEl.addEventListener('change', () => {
+        const visibleRows = this.getFilteredHosts();
+        if (selectAllEl.checked) {
+          visibleRows.forEach((h) => this._selectedHostIds.add(h.id));
+        } else {
+          visibleRows.forEach((h) => this._selectedHostIds.delete(h.id));
+        }
+        this.renderTable();
+      });
+
+      this._container.querySelector('#inv-bulk-edit-btn').addEventListener('click', () => this.openBulkEditModal());
+      this._container.querySelector('#inv-bulk-clear-btn').addEventListener('click', () => {
+        this._selectedHostIds.clear();
+        this.renderTable();
+      });
+
       this._container.querySelector('#inv-add-env-btn').addEventListener('click', () => this.openAddEnvModal());
       this._container.querySelector('#inv-export-csv').addEventListener('click', () => this.exportCsv());
       this._container.querySelector('#inv-add-btn').addEventListener('click', () => this.openHostModal());
+    },
+
+    updateBulkSelectionUi(visibleRows = []) {
+      const bulkBar = this._container?.querySelector('#inv-bulk-bar');
+      const countEl = this._container?.querySelector('#inv-bulk-count');
+      const selectAllEl = this._container?.querySelector('#inv-select-all');
+      const totalSelected = this._selectedHostIds.size;
+
+      if (bulkBar && countEl) {
+        bulkBar.classList.toggle('hidden', totalSelected === 0);
+        const visibleSelectedCount = visibleRows.filter((h) => this._selectedHostIds.has(h.id)).length;
+        const hiddenSelected = totalSelected - visibleSelectedCount;
+        countEl.textContent = hiddenSelected > 0
+          ? `${totalSelected} host(s) selected (${hiddenSelected} outside current filter)`
+          : `${totalSelected} host(s) selected`;
+      }
+
+      if (selectAllEl) {
+        if (visibleRows.length === 0) {
+          selectAllEl.checked = false;
+          selectAllEl.indeterminate = false;
+          selectAllEl.disabled = true;
+        } else {
+          selectAllEl.disabled = false;
+          const visibleSelected = visibleRows.filter((h) => this._selectedHostIds.has(h.id)).length;
+          selectAllEl.checked = visibleSelected === visibleRows.length;
+          selectAllEl.indeterminate = visibleSelected > 0 && visibleSelected < visibleRows.length;
+        }
+      }
     },
 
     refreshEnvFilterOptions() {
@@ -203,24 +276,28 @@
       const tbody = this._container.querySelector('#inv-tbody');
       if (!tbody) return;
 
+      this._pruneSelectedHosts();
       const warnDays = Number(storage.getSettings().expiryWarningDays) || 30;
       const rows = this.getFilteredHosts();
 
       if (rows.length === 0) {
         tbody.innerHTML = `
           <tr>
-            <td colspan="10" class="muted" style="text-align:center;padding:28px">
+            <td colspan="11" class="muted" style="text-align:center;padding:28px">
               No matching hosts found.
             </td>
           </tr>
         `;
+        this.updateBulkSelectionUi(rows);
         return;
       }
 
       tbody.innerHTML = '';
 
       for (const host of rows) {
+        const isSelected = this._selectedHostIds.has(host.id);
         const tr = document.createElement('tr');
+        tr.className = `inv-row-clickable${isSelected ? ' inv-row-selected' : ''}`;
         const days = daysUntil(host.expiryDate);
         let expiryHtml = '<span class="muted">—</span>';
         if (host.expiryDate) {
@@ -273,6 +350,9 @@
         }
 
         tr.innerHTML = `
+          <td class="inv-select-cell">
+            <input type="checkbox" class="inv-row-checkbox" data-select-host="${kernel.escapeHtml(host.id)}" ${isSelected ? 'checked' : ''} aria-label="Select ${kernel.escapeHtml(host.hostname)}">
+          </td>
           <td class="mono" style="font-weight:600" title="${kernel.escapeHtml(host.notes || '')}">${kernel.escapeHtml(host.hostname)}</td>
           <td class="mono">${kernel.escapeHtml(host.ip)}</td>
           <td class="mono">${kernel.escapeHtml(host.sshUser)}</td>
@@ -286,11 +366,19 @@
             <div class="ssh-actions">
               <a class="btn btn-primary btn-xs" href="${kernel.escapeHtml(sshUri)}" title="${kernel.escapeHtml(sshUri)}">SSH</a>
               <button class="btn btn-xs" type="button" data-copy-ssh title="${kernel.escapeHtml(sshCmd)}">Copy SSH</button>
-              <button class="btn btn-xs" type="button" data-edit>Edit</button>
-              <button class="btn btn-xs btn-danger" type="button" data-delete>&times;</button>
+              <button class="btn btn-xs" type="button" data-duplicate title="Duplicate host into a new record">Duplicate</button>
+              <button class="btn btn-xs btn-danger" type="button" data-delete title="Delete host">&times;</button>
             </div>
           </td>
         `;
+
+        const rowCheckbox = tr.querySelector('[data-select-host]');
+        rowCheckbox.addEventListener('change', () => {
+          if (rowCheckbox.checked) this._selectedHostIds.add(host.id);
+          else this._selectedHostIds.delete(host.id);
+          tr.classList.toggle('inv-row-selected', rowCheckbox.checked);
+          this.updateBulkSelectionUi(rows);
+        });
 
         tr.querySelector('[data-pwd-unlock]')?.addEventListener('click', () => {
           kernel.openVaultModal(() => this.renderTable());
@@ -322,18 +410,29 @@
         tr.querySelector('[data-copy-ssh]').addEventListener('click', () => {
           kernel.copyText(sshCmd, `Copied: ${sshCmd}`);
         });
-        tr.querySelector('[data-edit]').addEventListener('click', () => {
-          this.openHostModal(host);
+        tr.querySelector('[data-duplicate]').addEventListener('click', () => {
+          this.openHostModal(host, { isDuplicate: true });
         });
         tr.querySelector('[data-delete]').addEventListener('click', () => {
           if (confirm(`Delete host "${host.hostname}" (${host.ip})?`)) {
+            this._selectedHostIds.delete(host.id);
             storage.deleteHost(host.id);
             kernel.toast('Host removed from inventory', 'info');
           }
         });
 
+        // Clicking the row opens Edit Host (ignoring interactive controls & text selection)
+        tr.addEventListener('click', (e) => {
+          if (e.target.closest('button, a, input, label, .ssh-actions, .inv-select-cell')) return;
+          const selectedText = window.getSelection ? String(window.getSelection()) : '';
+          if (selectedText && selectedText.trim().length > 0) return;
+          this.openHostModal(host);
+        });
+
         tbody.appendChild(tr);
       }
+
+      this.updateBulkSelectionUi(rows);
     },
 
     exportCsv() {
@@ -399,30 +498,41 @@
       kernel.openModal('Add Custom Environment', form);
     },
 
-    openHostModal(existingHost = null) {
+    openHostModal(existingHost = null, options = {}) {
       const { kernel, storage } = this._ctx;
       const defaults = storage.getSettings();
       const environments = storage.getEnvironments();
-      const isEdit = Boolean(existingHost);
+      const isDuplicate = Boolean(existingHost && options && options.isDuplicate === true);
+      const isEdit = Boolean(existingHost && !isDuplicate);
+      const initialHostname = isDuplicate
+        ? `${existingHost.hostname}-copy`
+        : (existingHost?.hostname || '');
       const existingTags = Array.isArray(existingHost?.tags) ? existingHost.tags.join(', ') : '';
       const vaultEnabled = storage.isVaultEnabled();
       const vaultUnlocked = storage.isVaultUnlocked();
+      // Never auto-copy passwords when duplicating a host
       const existingPwd = (isEdit && vaultUnlocked && existingHost.hasPassword)
         ? storage.getHostPassword(existingHost.id)
         : '';
 
       let passwordFieldHtml;
       if (vaultEnabled && vaultUnlocked) {
+        const pwdPlaceholder = isDuplicate
+          ? 'Password is not copied — enter a new password or leave blank'
+          : 'Leave blank to clear or keep unset';
         passwordFieldHtml = `
           <div style="display:flex;gap:6px">
-            <input id="host-f-pwd" class="input mono" type="password" autocomplete="new-password" style="flex:1" value="${kernel.escapeHtml(existingPwd)}" placeholder="Leave blank to clear or keep unset">
+            <input id="host-f-pwd" class="input mono" type="password" autocomplete="new-password" style="flex:1" value="${kernel.escapeHtml(existingPwd)}" placeholder="${kernel.escapeHtml(pwdPlaceholder)}">
             <button type="button" class="btn btn-secondary btn-sm" id="host-f-pwd-toggle">Show</button>
           </div>
         `;
       } else if (vaultEnabled && !vaultUnlocked) {
+        const lockedHint = isDuplicate
+          ? 'Vault is locked. Password is not copied — unlock to set a new password.'
+          : `Vault is locked${isEdit && existingHost?.hasPassword ? ' (password saved)' : ''}. Unlock to view or edit password.`;
         passwordFieldHtml = `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:var(--radius-md);background:var(--bg-inset);border:1px solid var(--border-default)">
-            <span class="muted" style="font-size:12px">Vault is locked${existingHost?.hasPassword ? ' (password saved)' : ''}. Unlock to view or edit password.</span>
+            <span class="muted" style="font-size:12px">${kernel.escapeHtml(lockedHint)}</span>
             <button type="button" class="btn btn-xs btn-primary" id="host-f-unlock-vault">Unlock Vault</button>
           </div>
         `;
@@ -440,7 +550,7 @@
         <div class="form-grid">
           <div class="form-field">
             <label for="host-f-name">Hostname *</label>
-            <input id="host-f-name" class="input mono" type="text" required value="${kernel.escapeHtml(existingHost?.hostname || '')}" placeholder="prod-edge-01">
+            <input id="host-f-name" class="input mono" type="text" required value="${kernel.escapeHtml(initialHostname)}" placeholder="prod-edge-01">
           </div>
           <div class="form-field">
             <label for="host-f-ip">IP Address / FQDN *</label>
@@ -486,7 +596,7 @@
         </div>
         <div class="form-actions">
           <button type="button" class="btn btn-secondary" id="host-f-cancel">Cancel</button>
-          <button type="submit" class="btn btn-primary">${isEdit ? 'Save Host' : 'Add Host'}</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? 'Save Host' : (isDuplicate ? 'Create Duplicate' : 'Add Host')}</button>
         </div>
       `;
 
@@ -501,10 +611,10 @@
       }
 
       form.querySelector('#host-f-unlock-vault')?.addEventListener('click', () => {
-        kernel.openVaultModal(() => this.openHostModal(existingHost));
+        kernel.openVaultModal(() => this.openHostModal(existingHost, options));
       });
       form.querySelector('#host-f-setup-vault')?.addEventListener('click', () => {
-        kernel.openVaultModal(() => this.openHostModal(existingHost));
+        kernel.openVaultModal(() => this.openHostModal(existingHost, options));
       });
 
       const envSelect = form.querySelector('#host-f-env');
@@ -531,8 +641,10 @@
         const ip = form.querySelector('#host-f-ip').value.trim();
         if (!hostname || !ip) return;
 
+        const baseRecord = isEdit ? { ...existingHost } : {};
         const saved = storage.saveHost({
-          ...(existingHost || {}),
+          ...baseRecord,
+          ...(isEdit ? {} : { hasPassword: false }),
           hostname,
           ip,
           sshUser: form.querySelector('#host-f-user').value.trim() || 'root',
@@ -545,19 +657,204 @@
         });
 
         if (pwdInput && storage.isVaultUnlocked()) {
-          try {
-            await storage.setHostPassword(saved.id, pwdInput.value);
-          } catch (err) {
-            kernel.toast(`Host saved, but password update failed: ${err.message}`, 'error', 4500);
-            return;
+          if (isEdit || pwdInput.value.length > 0) {
+            try {
+              await storage.setHostPassword(saved.id, pwdInput.value);
+            } catch (err) {
+              kernel.toast(`Host saved, but password update failed: ${err.message}`, 'error', 4500);
+              return;
+            }
           }
         }
 
         kernel.closeModal();
-        kernel.toast(isEdit ? 'Host updated' : 'Host added', 'success');
+        kernel.toast(isEdit ? 'Host updated' : (isDuplicate ? 'Host duplicated' : 'Host added'), 'success');
       });
 
-      kernel.openModal(isEdit ? `Edit Host: ${existingHost.hostname}` : 'Add IT Asset / Host', form, { size: 'lg' });
+      const modalTitle = isEdit
+        ? `Edit Host: ${existingHost.hostname}`
+        : (isDuplicate ? `Duplicate Host: ${existingHost.hostname}` : 'Add IT Asset / Host');
+      kernel.openModal(modalTitle, form, { size: 'lg' });
+    },
+
+    openBulkEditModal() {
+      const { kernel, storage } = this._ctx;
+      this._pruneSelectedHosts();
+      const targets = storage.getInventory().filter((h) => this._selectedHostIds.has(h.id));
+      if (targets.length === 0) return;
+
+      const defaults = storage.getSettings();
+      const environments = storage.getEnvironments();
+
+      const form = document.createElement('form');
+      form.innerHTML = `
+        <div class="alert" style="margin-bottom:14px">
+          Updating <strong>${targets.length}</strong> selected host(s).
+          Check only the fields you want to change — unchecked fields stay untouched.
+          <strong>Hostname</strong>, <strong>IP Address</strong>, and <strong>Password</strong> are excluded from bulk edit.
+        </div>
+        <div class="bulk-field-list">
+          <div class="bulk-field-row" data-bulk-row="sshUser">
+            <label class="bulk-field-toggle">
+              <input type="checkbox" data-bulk-toggle="sshUser">
+              <span>SSH User</span>
+            </label>
+            <div class="bulk-field-control">
+              <input id="bulk-ssh-user" class="input mono" type="text" placeholder="${kernel.escapeHtml(defaults.defaultSshUser || 'root')}" disabled>
+            </div>
+          </div>
+
+          <div class="bulk-field-row" data-bulk-row="sshPort">
+            <label class="bulk-field-toggle">
+              <input type="checkbox" data-bulk-toggle="sshPort">
+              <span>SSH Port</span>
+            </label>
+            <div class="bulk-field-control">
+              <input id="bulk-ssh-port" class="input mono" type="number" min="1" max="65535" placeholder="${kernel.escapeHtml(defaults.defaultSshPort || 22)}" disabled>
+            </div>
+          </div>
+
+          <div class="bulk-field-row" data-bulk-row="osModel">
+            <label class="bulk-field-toggle">
+              <input type="checkbox" data-bulk-toggle="osModel">
+              <span>OS / Model</span>
+            </label>
+            <div class="bulk-field-control">
+              <input id="bulk-os-model" class="input" type="text" placeholder="Leave blank when checked to clear" disabled>
+            </div>
+          </div>
+
+          <div class="bulk-field-row" data-bulk-row="environment">
+            <label class="bulk-field-toggle">
+              <input type="checkbox" data-bulk-toggle="environment">
+              <span>Environment</span>
+            </label>
+            <div class="bulk-field-control">
+              <select id="bulk-env" class="select" disabled>
+                ${environments.map((env) => `<option value="${kernel.escapeHtml(env)}">${kernel.escapeHtml(env)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="bulk-field-row" data-bulk-row="tags">
+            <label class="bulk-field-toggle">
+              <input type="checkbox" data-bulk-toggle="tags">
+              <span>Tags</span>
+            </label>
+            <div class="bulk-field-control">
+              <select id="bulk-tags-mode" class="select" style="width:140px;flex-shrink:0" disabled>
+                <option value="add">Add tags</option>
+                <option value="replace">Replace all</option>
+                <option value="remove">Remove tags</option>
+              </select>
+              <input id="bulk-tags-val" class="input mono" type="text" placeholder="e.g., nginx, monitored" disabled>
+            </div>
+          </div>
+
+          <div class="bulk-field-row" data-bulk-row="expiryDate">
+            <label class="bulk-field-toggle">
+              <input type="checkbox" data-bulk-toggle="expiryDate">
+              <span>Expiry Date</span>
+            </label>
+            <div class="bulk-field-control">
+              <input id="bulk-expiry" class="input mono" type="date" disabled>
+            </div>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" id="bulk-cancel-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Apply to ${targets.length} Host(s)</button>
+        </div>
+      `;
+
+      form.querySelectorAll('[data-bulk-toggle]').forEach((cb) => {
+        cb.addEventListener('change', () => {
+          const row = form.querySelector(`[data-bulk-row="${cb.dataset.bulkToggle}"]`);
+          if (!row) return;
+          row.classList.toggle('is-enabled', cb.checked);
+          row.querySelectorAll('.bulk-field-control input, .bulk-field-control select').forEach((ctrl) => {
+            ctrl.disabled = !cb.checked;
+          });
+          if (cb.checked) {
+            const firstCtrl = row.querySelector('.bulk-field-control input, .bulk-field-control select');
+            if (firstCtrl) firstCtrl.focus();
+          }
+        });
+      });
+
+      form.querySelector('#bulk-cancel-btn').addEventListener('click', () => kernel.closeModal());
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const isChecked = (key) => Boolean(form.querySelector(`[data-bulk-toggle="${key}"]`)?.checked);
+        const applyUser = isChecked('sshUser');
+        const applyPort = isChecked('sshPort');
+        const applyOs = isChecked('osModel');
+        const applyEnv = isChecked('environment');
+        const applyTags = isChecked('tags');
+        const applyExpiry = isChecked('expiryDate');
+
+        if (!applyUser && !applyPort && !applyOs && !applyEnv && !applyTags && !applyExpiry) {
+          kernel.toast('Select at least one field to update', 'warning');
+          return;
+        }
+
+        const nextUser = form.querySelector('#bulk-ssh-user').value.trim();
+        if (applyUser && !nextUser) {
+          kernel.toast('SSH User cannot be empty', 'error');
+          return;
+        }
+
+        const nextPortRaw = Number(form.querySelector('#bulk-ssh-port').value);
+        if (applyPort && (!Number.isInteger(nextPortRaw) || nextPortRaw < 1 || nextPortRaw > 65535)) {
+          kernel.toast('SSH Port must be an integer between 1 and 65535', 'error');
+          return;
+        }
+
+        const nextOs = form.querySelector('#bulk-os-model').value.trim();
+        const nextEnv = form.querySelector('#bulk-env').value;
+        const tagsMode = form.querySelector('#bulk-tags-mode').value;
+        const inputTags = form.querySelector('#bulk-tags-val').value
+          .split(',')
+          .map((t) => t.trim().replace(/^#/, ''))
+          .filter(Boolean);
+        const nextExpiry = form.querySelector('#bulk-expiry').value;
+
+        this._isBulkUpdating = true;
+        let updatedCount = 0;
+        try {
+          for (const host of targets) {
+            const patch = {};
+            if (applyUser) patch.sshUser = nextUser;
+            if (applyPort) patch.sshPort = nextPortRaw;
+            if (applyOs) patch.osModel = nextOs;
+            if (applyEnv) patch.environment = nextEnv;
+            if (applyExpiry) patch.expiryDate = nextExpiry;
+            if (applyTags) {
+              const currentTags = Array.isArray(host.tags) ? [...host.tags] : [];
+              if (tagsMode === 'replace') {
+                patch.tags = inputTags;
+              } else if (tagsMode === 'add') {
+                patch.tags = [...currentTags, ...inputTags];
+              } else if (tagsMode === 'remove') {
+                const removeSet = new Set(inputTags.map((t) => t.toLowerCase()));
+                patch.tags = currentTags.filter((t) => !removeSet.has(String(t).toLowerCase()));
+              }
+            }
+            storage.saveHost({ ...host, ...patch });
+            updatedCount += 1;
+          }
+        } finally {
+          this._isBulkUpdating = false;
+        }
+
+        this._selectedHostIds.clear();
+        this.refreshEnvFilterOptions();
+        this.renderTable();
+        kernel.closeModal();
+        kernel.toast(`Updated ${updatedCount} host(s)`, 'success');
+      });
+
+      kernel.openModal(`Bulk Edit ${targets.length} Host(s)`, form, { size: 'lg' });
     }
   });
 })();

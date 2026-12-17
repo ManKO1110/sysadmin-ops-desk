@@ -862,10 +862,12 @@
       item.className = `note-list-item ${note.path === this._activeFilename ? 'active' : ''}`;
       item.style.paddingLeft = `${10 + depth * 14}px`;
       item.title = `${note.path} (drag onto any folder to move)`;
+      const rawLabel = showFullPath ? note.path : note.name;
+      const displayLabel = rawLabel.replace(/\.md$/i, '');
       item.innerHTML = `
         <span class="tree-file-icon" aria-hidden="true">📄</span>
         <div class="note-list-info">
-          <div class="note-list-name">${kernel.escapeHtml(showFullPath ? note.path : note.name)}</div>
+          <div class="note-list-name">${kernel.escapeHtml(displayLabel)}</div>
           <div class="note-list-date">${new Date(note.lastModified).toLocaleDateString()} &bull; ${(note.size / 1024).toFixed(1)} KB</div>
         </div>
       `;
