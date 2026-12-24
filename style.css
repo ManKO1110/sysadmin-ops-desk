@@ -68,9 +68,21 @@
   --inline-code-text: #9c4212;
   --error-text: #9f1f25;
   --block-hover-bg: rgba(21, 52, 42, 0.032);
+  --table-stripe-bg: rgba(21, 52, 42, 0.032);
   --modal-backdrop: rgba(20, 26, 23, 0.34);
   --scrollbar-thumb: rgba(24, 27, 25, 0.16);
   --scrollbar-thumb-hover: rgba(24, 27, 25, 0.28);
+
+  /* Syntax Highlighting Tokens (Light) */
+  --tok-comment: #76827b;
+  --tok-keyword: #8b2c66;
+  --tok-builtin: #155e57;
+  --tok-string: #216e39;
+  --tok-var: #9a4a08;
+  --tok-flag: #1e5a99;
+  --tok-key: #17597a;
+  --tok-number: #a1351c;
+  --tok-operator: #65449b;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Noto Sans", Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -152,9 +164,21 @@
   --inline-code-text: #f6a364;
   --error-text: #fca5a5;
   --block-hover-bg: rgba(255, 255, 255, 0.035);
+  --table-stripe-bg: rgba(255, 255, 255, 0.032);
   --modal-backdrop: rgba(4, 8, 7, 0.62);
   --scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+
+  /* Syntax Highlighting Tokens (Dark) */
+  --tok-comment: #768880;
+  --tok-keyword: #f48fb1;
+  --tok-builtin: #4fd1c2;
+  --tok-string: #86efac;
+  --tok-var: #fdba74;
+  --tok-flag: #7dd3fc;
+  --tok-key: #93c5fd;
+  --tok-number: #fca5a5;
+  --tok-operator: #c4b5fd;
 
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.26);
   --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.28);
@@ -1985,7 +2009,7 @@ html, body {
   cursor: text;
 }
 
-.notion-display.is-empty::before {
+.notion-display.is-empty.show-placeholder::before {
   content: attr(data-placeholder);
   color: var(--text-muted);
   pointer-events: none;
@@ -2140,6 +2164,76 @@ html, body {
   display: block;
 }
 
+.code-block-preview {
+  margin: 0;
+  min-height: 44px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  background: var(--bg-inset);
+  color: var(--code-text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: text;
+}
+
+.code-block-preview.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.notion-block[data-type="code"]:not(.is-focused) .code-block-textarea {
+  display: none;
+}
+
+.notion-block[data-type="code"].is-focused .code-block-preview {
+  display: none;
+}
+
+/* Syntax Highlighting Token Colors */
+.syntax-code .tok-comment {
+  color: var(--tok-comment);
+  font-style: italic;
+}
+
+.syntax-code .tok-keyword {
+  color: var(--tok-keyword);
+  font-weight: 600;
+}
+
+.syntax-code .tok-builtin {
+  color: var(--tok-builtin);
+  font-weight: 600;
+}
+
+.syntax-code .tok-string {
+  color: var(--tok-string);
+}
+
+.syntax-code .tok-var {
+  color: var(--tok-var);
+}
+
+.syntax-code .tok-flag {
+  color: var(--tok-flag);
+}
+
+.syntax-code .tok-key {
+  color: var(--tok-key);
+  font-weight: 600;
+}
+
+.syntax-code .tok-number {
+  color: var(--tok-number);
+}
+
+.syntax-code .tok-operator {
+  color: var(--tok-operator);
+}
+
 /* Image Block */
 .notion-image-card {
   margin: 4px 0;
@@ -2182,7 +2276,7 @@ html, body {
   color: var(--text-muted);
 }
 
-/* Table Block */
+/* Table Block (with alternating row zebra striping) */
 .notion-table-wrap {
   margin: 4px 0;
   border: 1px solid var(--border-default);
@@ -2205,6 +2299,14 @@ html, body {
 
 .notion-table th {
   background: var(--bg-elevated);
+}
+
+.notion-table tbody tr:nth-child(even) {
+  background: var(--table-stripe-bg);
+}
+
+.notion-table tbody tr:hover {
+  background: var(--bg-hover);
 }
 
 .notion-table-cell-input {

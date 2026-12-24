@@ -43,52 +43,156 @@
     return { ...base, text: '', ...extra };
   }
 
+  function isSpacerBlock(block) {
+    return Boolean(block && block.type === 'paragraph' && String(block.text || '') === '');
+  }
+
+  function isStandaloneBreakMarker(trimmedLine) {
+    return /^(?:<br\s*\/?>|&nbsp;|\u00A0)$/i.test(trimmedLine);
+  }
+
+  function isPipeTableStart(lines, idx) {
+    return (
+      idx + 1 < lines.length &&
+      lines[idx].includes('|') &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[idx + 1])
+    );
+  }
+
+  function parsePipeTable(lines, startIdx) {
+    const splitRow = (row) =>
+      row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+    const header = splitRow(lines[startIdx]);
+    const rows = [header];
+    let i = startIdx + 2;
+    while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+      const cells = splitRow(lines[i]);
+      while (cells.length < header.length) cells.push('');
+      rows.push(cells.slice(0, header.length));
+      i += 1;
+    }
+    return { block: createBlock('table', { rows }), nextIndex: i };
+  }
+
   /**
-   * Parse standard Markdown (.md) into a Notion pageTitle + array of blocks.
+   * Parse standard Markdown (.md) into a Notion pageTitle + array of blocks,
+   * preserving intentional blank spacing lines ("alternate/empty lines") across save/reload.
    */
   function parseMarkdownToDocument(mdText) {
-    const lines = String(mdText || '').replace(/\r\n?/g, '\n').split('\n');
+    const norm = String(mdText ?? '').replace(/\uFEFF/g, '').replace(/\r\n?/g, '\n');
+
+    if (norm === '' || norm === '\n') {
+      return { pageTitle: '', blocks: [createBlock('paragraph')] };
+    }
+    if (/^\n+$/.test(norm)) {
+      return {
+        pageTitle: '',
+        blocks: Array.from({ length: norm.length }, () => createBlock('paragraph'))
+      };
+    }
+
+    // Strip at most one POSIX EOF newline so trailing blank lines remain countable
+    const body = norm.replace(/\n$/, '');
+    const lines = body.split('\n');
     let i = 0;
     let pageTitle = '';
+    const blocks = [];
 
-    // Skip leading blank lines
-    while (i < lines.length && lines[i].trim() === '') i += 1;
-
-    // Promote leading "# Title" into the Notion page header title
-    if (i < lines.length) {
-      const titleMatch = lines[i].match(/^#\s+(.+)$/);
+    // Promote leading "# Title" on line 0 into Notion page header title
+    if (lines.length > 0) {
+      const titleMatch = lines[0].match(/^#\s+(.+)$/);
       if (titleMatch) {
         pageTitle = titleMatch[1].trim();
-        i += 1;
+        i = 1;
+        let bCount = 0;
+        while (i < lines.length && lines[i].trim() === '') {
+          bCount += 1;
+          i += 1;
+        }
+        if (i === lines.length) {
+          const emptyCount = Math.max(1, bCount);
+          for (let k = 0; k < emptyCount; k += 1) {
+            blocks.push(createBlock('paragraph'));
+          }
+          return { pageTitle, blocks };
+        }
+        // Standard separator after # Title is 1 blank line; extra blank lines become spacer blocks
+        const extraSpacers = Math.max(0, bCount - 1);
+        for (let k = 0; k < extraSpacers; k += 1) {
+          blocks.push(createBlock('paragraph'));
+        }
+      } else {
+        // Leading blank lines when there is no # Title on line 0
+        let leadingBlanks = 0;
+        while (i < lines.length && lines[i].trim() === '') {
+          leadingBlanks += 1;
+          i += 1;
+        }
+        // If file had accidental blank line(s) before a leading "# Title" and no blocks yet, promote title cleanly
+        if (i < lines.length && leadingBlanks === 1 && /^#\s+(.+)$/.test(lines[i])) {
+          pageTitle = lines[i].match(/^#\s+(.+)$/)[1].trim();
+          i += 1;
+          let afterTitleBlanks = 0;
+          while (i < lines.length && lines[i].trim() === '') {
+            afterTitleBlanks += 1;
+            i += 1;
+          }
+          const extra = i === lines.length ? Math.max(1, afterTitleBlanks) : Math.max(0, afterTitleBlanks - 1);
+          for (let k = 0; k < extra; k += 1) {
+            blocks.push(createBlock('paragraph'));
+          }
+        } else {
+          for (let k = 0; k < leadingBlanks; k += 1) {
+            blocks.push(createBlock('paragraph'));
+          }
+        }
       }
     }
 
-    const blocks = [];
     while (i < lines.length) {
       const line = lines[i];
+      const trimmed = line.trim();
 
-      if (line.trim() === '') {
+      if (trimmed === '') {
+        let bCount = 0;
+        while (i < lines.length && lines[i].trim() === '') {
+          bCount += 1;
+          i += 1;
+        }
+        // Between two content blocks, 1 blank line is normal Markdown separation;
+        // each extra blank line (or trailing blank lines at EOF) is an intentional empty line block.
+        const spacerCount = i < lines.length ? Math.max(0, bCount - 1) : bCount;
+        for (let k = 0; k < spacerCount; k += 1) {
+          blocks.push(createBlock('paragraph'));
+        }
+        continue;
+      }
+
+      if (isStandaloneBreakMarker(trimmed)) {
+        blocks.push(createBlock('paragraph'));
         i += 1;
         continue;
       }
 
-      // Fenced code block
-      const fenceMatch = line.match(/^```([a-zA-Z0-9_-]*)\s*$/);
+      // Fenced code block (supports 3+ dynamic backtick fences)
+      const fenceMatch = line.match(/^(`{3,})([a-zA-Z0-9_-]*)\s*$/);
       if (fenceMatch) {
-        const lang = fenceMatch[1] || 'text';
+        const fenceTicks = fenceMatch[1];
+        const lang = fenceMatch[2] || 'text';
+        const closeRe = new RegExp(`^${fenceTicks}\\s*$`);
         const codeLines = [];
         i += 1;
-        while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        while (i < lines.length && !closeRe.test(lines[i])) {
           codeLines.push(lines[i]);
           i += 1;
         }
-        if (i < lines.length && /^```\s*$/.test(lines[i])) i += 1;
+        if (i < lines.length && closeRe.test(lines[i])) i += 1;
         blocks.push(createBlock('code', { lang, code: codeLines.join('\n') }));
         continue;
       }
 
       // Divider
-      if (/^(\*{3,}|-{3,}|_{3,})\s*$/.test(line.trim())) {
+      if (/^(\*{3,}|-{3,}|_{3,})\s*$/.test(trimmed)) {
         blocks.push(createBlock('divider'));
         i += 1;
         continue;
@@ -104,7 +208,7 @@
       }
 
       // Standalone image block
-      const imgMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
+      const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
       if (imgMatch) {
         blocks.push(createBlock('image', { alt: imgMatch[1] || 'image', src: imgMatch[2] }));
         i += 1;
@@ -112,23 +216,10 @@
       }
 
       // Pipe Table
-      if (
-        line.includes('|') &&
-        i + 1 < lines.length &&
-        /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
-      ) {
-        const splitRow = (row) =>
-          row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
-        const header = splitRow(line);
-        const rows = [header];
-        i += 2;
-        while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
-          const cells = splitRow(lines[i]);
-          while (cells.length < header.length) cells.push('');
-          rows.push(cells.slice(0, header.length));
-          i += 1;
-        }
-        blocks.push(createBlock('table', { rows }));
+      if (isPipeTableStart(lines, i)) {
+        const parsedTable = parsePipeTable(lines, i);
+        blocks.push(parsedTable.block);
+        i = parsedTable.nextIndex;
         continue;
       }
 
@@ -170,18 +261,20 @@
         continue;
       }
 
-      // Paragraph (accumulate lines until blank line or block syntax)
+      // Paragraph (accumulate soft-wrapped lines until blank line or block syntax)
       const pLines = [];
       while (
         i < lines.length &&
         lines[i].trim() !== '' &&
-        !/^```/.test(lines[i]) &&
+        !isStandaloneBreakMarker(lines[i].trim()) &&
+        !/^`{3,}/.test(lines[i]) &&
         !/^(#{1,6})\s+/.test(lines[i]) &&
         !/^>\s?/.test(lines[i]) &&
         !/^\s*[-*+]\s+/.test(lines[i]) &&
         !/^\s*\d+\.\s+/.test(lines[i]) &&
         !/^(\*{3,}|-{3,}|_{3,})\s*$/.test(lines[i].trim()) &&
-        !/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/.test(lines[i].trim())
+        !/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/.test(lines[i].trim()) &&
+        !isPipeTableStart(lines, i)
       ) {
         pLines.push(lines[i]);
         i += 1;
@@ -197,22 +290,163 @@
   }
 
   /**
-   * Serialize Notion pageTitle + blocks back to clean GitHub-Flavored Markdown.
+   * Normalize raw clipboard text copied from Notepad / terminals / browsers / Office.
    */
-  function serializeDocumentToMarkdown(pageTitle, blocks) {
-    const chunks = [];
-    const cleanTitle = String(pageTitle || '').trim();
-    if (cleanTitle) {
-      chunks.push(`# ${cleanTitle}`);
+  function normalizeClipboardText(rawText) {
+    return String(rawText ?? '')
+      .replace(/\uFEFF/g, '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\t/g, '  ');
+  }
+
+  /**
+   * Parse multi-line clipboard text pasted into the Notion block canvas.
+   * Preserves line-by-line Notepad layout and blank lines 1:1 without mutating on save/reload.
+   */
+  function parsePastedTextToBlocks(rawText) {
+    let norm = normalizeClipboardText(rawText);
+    if (!norm) return [createBlock('paragraph', { text: '' })];
+
+    // If clipboard ends with a single trailing newline (e.g. copying whole lines from terminal/editor),
+    // strip that one newline so we don't append an unintended extra blank block.
+    if (norm.endsWith('\n') && !norm.endsWith('\n\n')) {
+      norm = norm.slice(0, -1);
     }
 
+    const lines = norm.split('\n');
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (trimmed === '' || isStandaloneBreakMarker(trimmed)) {
+        blocks.push(createBlock('paragraph', { text: '' }));
+        i += 1;
+        continue;
+      }
+
+      // Fenced code block
+      const fenceMatch = line.match(/^(`{3,})([a-zA-Z0-9_-]*)\s*$/);
+      if (fenceMatch) {
+        const fenceTicks = fenceMatch[1];
+        const lang = fenceMatch[2] || 'bash';
+        const closeRe = new RegExp(`^${fenceTicks}\\s*$`);
+        const codeLines = [];
+        i += 1;
+        while (i < lines.length && !closeRe.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length && closeRe.test(lines[i])) i += 1;
+        blocks.push(createBlock('code', { lang, code: codeLines.join('\n') }));
+        continue;
+      }
+
+      // Pipe table
+      if (isPipeTableStart(lines, i)) {
+        const parsedTable = parsePipeTable(lines, i);
+        blocks.push(parsedTable.block);
+        i = parsedTable.nextIndex;
+        continue;
+      }
+
+      // Divider
+      if (/^(\*{3,}|-{3,}|_{3,})\s*$/.test(trimmed)) {
+        blocks.push(createBlock('divider'));
+        i += 1;
+        continue;
+      }
+
+      // Headings
+      const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
+      if (hMatch) {
+        const lvl = Math.min(3, hMatch[1].length);
+        blocks.push(createBlock(`h${lvl}`, { text: hMatch[2] }));
+        i += 1;
+        continue;
+      }
+
+      // Standalone image
+      const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
+      if (imgMatch) {
+        blocks.push(createBlock('image', { alt: imgMatch[1] || 'image', src: imgMatch[2] }));
+        i += 1;
+        continue;
+      }
+
+      // Blockquote
+      if (/^>\s?/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^>\s?/, ''));
+          i += 1;
+        }
+        blocks.push(createBlock('quote', { text: qLines.join('\n') }));
+        continue;
+      }
+
+      // Todo checkbox (supports "- [ ] task" and "[ ] task")
+      const todoMatch = line.match(/^\s*(?:[-*+•]\s+)?\[([ xX])\]\s+(.*)$/);
+      if (todoMatch) {
+        blocks.push(createBlock('todo', {
+          checked: todoMatch[1].toLowerCase() === 'x',
+          text: todoMatch[2]
+        }));
+        i += 1;
+        continue;
+      }
+
+      // Bullet list item (supports -, *, +, and Unicode •)
+      const bulletMatch = line.match(/^\s*[-*+•]\s+(.*)$/);
+      if (bulletMatch) {
+        blocks.push(createBlock('bullet', { text: bulletMatch[1] }));
+        i += 1;
+        continue;
+      }
+
+      // Numbered list item
+      const numMatch = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      if (numMatch) {
+        blocks.push(createBlock('numbered', { text: numMatch[1] }));
+        i += 1;
+        continue;
+      }
+
+      // Plain single line -> its own clean paragraph block
+      blocks.push(createBlock('paragraph', { text: line }));
+      i += 1;
+    }
+
+    return blocks.length > 0 ? blocks : [createBlock('paragraph', { text: '' })];
+  }
+
+  /**
+   * Serialize Notion pageTitle + blocks back to clean GitHub-Flavored Markdown,
+   * preserving intentional empty paragraph blocks as extra blank lines.
+   */
+  function serializeDocumentToMarkdown(pageTitle, blocks) {
+    const safeBlocks = Array.isArray(blocks) && blocks.length > 0 ? blocks : [createBlock('paragraph')];
+    const cleanTitle = String(pageTitle || '').trim();
+    const hasContentBlock = safeBlocks.some((b) => !isSpacerBlock(b));
+
+    if (!hasContentBlock) {
+      const spacerCount = Math.max(1, safeBlocks.length);
+      if (!cleanTitle) {
+        return '\n'.repeat(spacerCount);
+      }
+      return spacerCount === 1
+        ? `# ${cleanTitle}\n`
+        : `# ${cleanTitle}${'\n'.repeat(spacerCount + 1)}`;
+    }
+
+    // Compute numbered list labels across all blocks (spacers reset numbering)
     let numCounter = 0;
     let prevType = null;
-
-    for (let idx = 0; idx < blocks.length; idx += 1) {
-      const b = blocks[idx];
+    const renderContentBlock = (b) => {
       let rendered = '';
-
       if (b.type === 'numbered') {
         numCounter = prevType === 'numbered' ? numCounter + 1 : 1;
       } else {
@@ -235,7 +469,11 @@
         }
         case 'code': {
           const lang = (b.lang || 'text').trim();
-          rendered = `\`\`\`${lang}\n${b.code || ''}\n\`\`\``;
+          const rawCode = String(b.code || '');
+          const tickMatches = rawCode.match(/`+/g) || [];
+          const maxTicks = tickMatches.reduce((m, t) => Math.max(m, t.length), 2);
+          const fence = '`'.repeat(Math.max(3, maxTicks + 1));
+          rendered = `${fence}${lang}\n${rawCode}\n${fence}`;
           break;
         }
         case 'divider': rendered = '---'; break;
@@ -253,26 +491,58 @@
           rendered = b.text || '';
           break;
       }
+      return rendered;
+    };
 
-      const isListLike = (t) => t === 'bullet' || t === 'numbered' || t === 'todo';
-      if (chunks.length > 0) {
-        if (isListLike(b.type) && prevType === b.type) {
-          chunks[chunks.length - 1] += `\n${rendered}`;
-        } else {
-          chunks.push(rendered);
-        }
-      } else {
-        chunks.push(rendered);
-      }
-
-      prevType = b.type;
+    const isListLike = (t) => t === 'bullet' || t === 'numbered' || t === 'todo';
+    let idx = 0;
+    let leadingSpacers = 0;
+    while (idx < safeBlocks.length && isSpacerBlock(safeBlocks[idx])) {
+      leadingSpacers += 1;
+      idx += 1;
+      prevType = 'spacer';
     }
 
-    return chunks.join('\n\n').replace(/\n{3,}/g, '\n\n') + '\n';
+    let out = '';
+    if (cleanTitle) {
+      out += `# ${cleanTitle}${'\n'.repeat(leadingSpacers + 2)}`;
+    } else if (leadingSpacers > 0) {
+      out += '\n'.repeat(leadingSpacers);
+    }
+
+    while (idx < safeBlocks.length) {
+      const contentBlock = safeBlocks[idx];
+      out += renderContentBlock(contentBlock);
+      prevType = contentBlock.type;
+      idx += 1;
+
+      let gapSpacers = 0;
+      while (idx < safeBlocks.length && isSpacerBlock(safeBlocks[idx])) {
+        gapSpacers += 1;
+        idx += 1;
+      }
+      if (gapSpacers > 0) {
+        prevType = 'spacer';
+      }
+
+      if (idx < safeBlocks.length) {
+        const nextBlock = safeBlocks[idx];
+        if (gapSpacers === 0 && isListLike(contentBlock.type) && contentBlock.type === nextBlock.type) {
+          out += '\n';
+        } else {
+          out += '\n'.repeat(gapSpacers + 2);
+        }
+      } else {
+        out += '\n'.repeat(gapSpacers + 1);
+      }
+    }
+
+    return out;
   }
 
   /**
-   * Render inline Markdown (bold, italic, inline code, strike, links) safely.
+   * Render inline Markdown (bold, italic, inline code, strike, links) safely
+   * without corrupting file globs (*.log), Cron expressions (* * * * *), or snake_case__identifiers.
    */
   function renderInlineHtml(text, escapeHtml) {
     const raw = String(text || '');
@@ -287,22 +557,35 @@
 
     s = escapeHtml(s);
 
+    const inlineLinks = [];
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
       const decodedHref = href.replace(/&amp;/g, '&');
       if (/^(https?:\/\/|mailto:|ssh:\/\/)/i.test(decodedHref)) {
-        return `<a href="${escapeHtml(decodedHref)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+        const idx = inlineLinks.length;
+        inlineLinks.push(`<a href="${escapeHtml(decodedHref)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+        return `@@INLINELINK_${idx}@@`;
       }
       return label;
     });
 
-    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-    s = s.replace(/(^|[^\w])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    // Single-line, boundary-aware inline emphasis (avoids globs /*.log, cron */15 * * * *, and snake_case__vars)
+    s = s.replace(/(^|[\s([{"'])\*\*(?=\S)([^\n*]*?\S)\*\*(?=$|[\s)\]}"']|[.,;:!?](?:$|\s))/g, '$1<strong>$2</strong>');
+    s = s.replace(/(^|[\s([{"'])__(?=\S)([^\n_]*?\S)__(?=$|[\s)\]}"']|[.,;:!?](?:$|\s))/g, '$1<strong>$2</strong>');
+    s = s.replace(/(^|[\s([{"'])\*(?=[^\s*])([^\n*]*?[^\s*])\*(?=$|[\s)\]}"']|[.,;:!?](?:$|\s))/g, '$1<em>$2</em>');
+    s = s.replace(/(^|[\s([{"'])~~(?=\S)([^\n~]*?\S)~~(?=$|[\s)\]}"']|[.,;:!?](?:$|\s))/g, '$1<del>$2</del>');
 
+    s = s.replace(/@@INLINELINK_(\d+)@@/g, (_, idx) => inlineLinks[Number(idx)] || '');
     s = s.replace(/@@INLINECODE_(\d+)@@/g, (_, idx) => inlineCodes[Number(idx)] || '');
     return s;
   }
+
+  window.NotesMarkdown = {
+    parseMarkdownToDocument,
+    serializeDocumentToMarkdown,
+    parsePastedTextToBlocks,
+    normalizeClipboardText,
+    renderInlineHtml
+  };
 
   function autoResizeTextarea(el) {
     if (!el) return;
@@ -511,6 +794,38 @@
       titleInput.addEventListener('input', () => {
         this._pageTitle = titleInput.value;
         this.markDirty();
+      });
+      titleInput.addEventListener('paste', (e) => {
+        if (Array.from(e.clipboardData?.items || []).some((it) => it.kind === 'file' && it.type.startsWith('image/'))) {
+          return;
+        }
+        const rawClip = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+        if (!rawClip || !/\r|\n/.test(rawClip)) return;
+        e.preventDefault();
+        const norm = normalizeClipboardText(rawClip);
+        const lines = norm.split('\n');
+        const firstLine = (lines[0] || '').replace(/^#\s+/, '').trim();
+        const s = titleInput.selectionStart ?? titleInput.value.length;
+        const end = titleInput.selectionEnd ?? titleInput.value.length;
+        titleInput.value = titleInput.value.slice(0, s) + firstLine + titleInput.value.slice(end);
+        this._pageTitle = titleInput.value;
+
+        const restText = lines.slice(1).join('\n').replace(/^\n/, '');
+        if (restText.length > 0) {
+          const extraBlocks = parsePastedTextToBlocks(restText);
+          if (this._blocks.length === 1 && isSpacerBlock(this._blocks[0])) {
+            this._blocks = extraBlocks;
+          } else {
+            this._blocks.unshift(...extraBlocks);
+          }
+          this.markDirty();
+          this.renderBlocks().then(() => {
+            const last = extraBlocks[extraBlocks.length - 1];
+            if (last) this.focusBlock(last.id, (last.text || last.code || '').length);
+          });
+        } else {
+          this.markDirty();
+        }
       });
       titleInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -1067,7 +1382,7 @@
           }
         });
       } else if (block.type === 'code') {
-        body.appendChild(this._buildCodeBlock(block));
+        body.appendChild(this._buildCodeBlock(block, row));
       } else if (block.type === 'image') {
         body.appendChild(this._buildImageBlock(block));
       } else if (block.type === 'table') {
@@ -1078,6 +1393,12 @@
 
       row.appendChild(body);
       return row;
+    },
+
+    _computeDisplayClass(block) {
+      if (block.text) return 'notion-display';
+      const showHint = block.type !== 'paragraph' || this._blocks.length <= 1;
+      return showHint ? 'notion-display is-empty show-placeholder' : 'notion-display is-empty';
     },
 
     _buildTextBlock(block, row, numLabel, kernel) {
@@ -1098,7 +1419,7 @@
       editorWrap.style.minWidth = '0';
 
       const display = document.createElement('div');
-      display.className = `notion-display ${block.text ? '' : 'is-empty'}`;
+      display.className = this._computeDisplayClass(block);
       display.dataset.placeholder = placeholders[block.type] || '';
       display.innerHTML = block.text ? renderInlineHtml(block.text, kernel.escapeHtml.bind(kernel)) : '';
 
@@ -1110,6 +1431,8 @@
 
       display.addEventListener('click', (e) => {
         if (e.target.closest('a')) return;
+        const sel = window.getSelection ? String(window.getSelection()) : '';
+        if (sel && sel.trim().length > 0) return;
         this.focusBlock(block.id, textarea.value.length);
       });
 
@@ -1124,7 +1447,7 @@
         setTimeout(() => {
           if (document.activeElement !== textarea) {
             row.classList.remove('is-focused');
-            display.className = `notion-display ${block.text ? '' : 'is-empty'}`;
+            display.className = this._computeDisplayClass(block);
             display.innerHTML = block.text ? renderInlineHtml(block.text, kernel.escapeHtml.bind(kernel)) : '';
             this.hideFormatBar();
           }
@@ -1134,6 +1457,131 @@
       textarea.addEventListener('mouseup', () => this.maybeShowFormatBar(textarea, block));
       textarea.addEventListener('keyup', (e) => {
         if (e.shiftKey) this.maybeShowFormatBar(textarea, block);
+      });
+
+      // Smart Paste: normalize external clipboard text (e.g., Notepad) & split multi-line paste into clean blocks
+      textarea.addEventListener('paste', (e) => {
+        if (Array.from(e.clipboardData?.items || []).some((it) => it.kind === 'file' && it.type.startsWith('image/'))) {
+          return;
+        }
+        const rawClip = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+        if (!rawClip) return;
+
+        e.preventDefault();
+        const norm = normalizeClipboardText(rawClip);
+        const isSingleLine = !norm.includes('\n') || (norm.endsWith('\n') && !norm.slice(0, -1).includes('\n'));
+
+        if (isSingleLine) {
+          const singleLine = norm.endsWith('\n') ? norm.slice(0, -1) : norm;
+          const s = textarea.selectionStart;
+          const end = textarea.selectionEnd;
+          const nextVal = textarea.value.slice(0, s) + singleLine + textarea.value.slice(end);
+          textarea.value = nextVal;
+          block.text = nextVal;
+          const nextPos = s + singleLine.length;
+          textarea.selectionStart = nextPos;
+          textarea.selectionEnd = nextPos;
+          autoResizeTextarea(textarea);
+          this.closePopover();
+          this.markDirty();
+          this.updateEditorStatus();
+          return;
+        }
+
+        const idx = this._blocks.findIndex((b) => b.id === block.id);
+        if (idx < 0) return;
+
+        const s = textarea.selectionStart;
+        const end = textarea.selectionEnd;
+        const before = textarea.value.slice(0, s);
+        const after = textarea.value.slice(end);
+
+        // Plain multi-line text pasted inside a Quote block stays inside the Quote block
+        if (block.type === 'quote' && !/^(?:`{3,}|#{1,6}\s|\s*[-*+•]\s|\s*\d+[.)]\s)/m.test(norm)) {
+          const cleanQuote = norm.endsWith('\n') && !norm.endsWith('\n\n') ? norm.slice(0, -1) : norm;
+          const nextVal = before + cleanQuote + after;
+          textarea.value = nextVal;
+          block.text = nextVal;
+          const nextPos = before.length + cleanQuote.length;
+          textarea.selectionStart = nextPos;
+          textarea.selectionEnd = nextPos;
+          autoResizeTextarea(textarea);
+          this.closePopover();
+          this.markDirty();
+          this.updateEditorStatus();
+          return;
+        }
+
+        const pastedBlocks = parsePastedTextToBlocks(rawClip);
+        let replacement = [];
+        let focusTargetId = null;
+        let focusCursorPos = 0;
+
+        if (before === '' && after === '') {
+          const isListType = block.type === 'bullet' || block.type === 'numbered' || block.type === 'todo';
+          const allPlainParagraphs = pastedBlocks.every((b) => b.type === 'paragraph');
+          if (isListType && allPlainParagraphs) {
+            replacement = pastedBlocks.map((b) => {
+              if (isSpacerBlock(b)) return b;
+              return createBlock(block.type, {
+                ...(block.type === 'todo' ? { checked: false } : {}),
+                text: b.text
+              });
+            });
+          } else {
+            replacement = pastedBlocks;
+          }
+          const last = replacement[replacement.length - 1];
+          focusTargetId = last.id;
+          focusCursorPos = (last.text ?? last.code ?? '').length;
+        } else {
+          const first = pastedBlocks[0];
+          const rest = pastedBlocks.slice(1);
+          if (typeof first.text === 'string' && first.type === 'paragraph') {
+            const mergedFirst = createBlock(block.type, {
+              ...(block.type === 'todo' ? { checked: Boolean(block.checked) } : {}),
+              text: before + first.text
+            });
+            replacement.push(mergedFirst, ...rest);
+          } else {
+            if (before !== '') {
+              replacement.push(createBlock(block.type, {
+                ...(block.type === 'todo' ? { checked: Boolean(block.checked) } : {}),
+                text: before
+              }));
+            }
+            replacement.push(...pastedBlocks);
+          }
+
+          const lastInserted = replacement[replacement.length - 1];
+          if (after !== '') {
+            if (lastInserted && typeof lastInserted.text === 'string') {
+              focusTargetId = lastInserted.id;
+              focusCursorPos = (lastInserted.text || '').length;
+              lastInserted.text = (lastInserted.text || '') + after;
+            } else {
+              const tail = createBlock('paragraph', { text: after });
+              replacement.push(tail);
+              focusTargetId = tail.id;
+              focusCursorPos = 0;
+            }
+          } else if (lastInserted) {
+            focusTargetId = lastInserted.id;
+            focusCursorPos = (lastInserted.text ?? lastInserted.code ?? '').length;
+          }
+        }
+
+        this._blocks.splice(idx, 1, ...replacement);
+        this.closePopover();
+        this.markDirty();
+        this.renderBlocks().then(() => {
+          if (focusTargetId) {
+            const targetBlock = this._blocks.find((b) => b.id === focusTargetId);
+            if (targetBlock && targetBlock.type !== 'divider' && targetBlock.type !== 'table' && targetBlock.type !== 'image') {
+              this.focusBlock(focusTargetId, focusCursorPos);
+            }
+          }
+        });
       });
 
       textarea.addEventListener('input', () => {
@@ -1320,7 +1768,7 @@
       return wrap;
     },
 
-    _buildCodeBlock(block) {
+    _buildCodeBlock(block, row) {
       const { kernel } = this._ctx;
       const box = document.createElement('div');
       box.className = 'code-block-wrapper';
@@ -1334,10 +1782,6 @@
       langSelect.innerHTML = opts
         .map((l) => `<option value="${kernel.escapeHtml(l)}" ${l === block.lang ? 'selected' : ''}>${kernel.escapeHtml(l)}</option>`)
         .join('');
-      langSelect.addEventListener('change', () => {
-        block.lang = langSelect.value;
-        this.markDirty();
-      });
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
@@ -1354,6 +1798,39 @@
       header.appendChild(langSelect);
       header.appendChild(copyBtn);
 
+      const preview = document.createElement('pre');
+      preview.className = 'code-block-preview';
+      preview.dataset.placeholder = '// Enter commands or configuration snippet...';
+      const codeEl = document.createElement('code');
+      codeEl.className = 'syntax-code';
+      preview.appendChild(codeEl);
+
+      const updatePreview = () => {
+        const rawCode = block.code || '';
+        if (rawCode) {
+          preview.classList.remove('is-empty');
+          codeEl.innerHTML = window.SyntaxHighlighter
+            ? window.SyntaxHighlighter.highlight(rawCode, block.lang || 'bash')
+            : kernel.escapeHtml(rawCode);
+        } else {
+          preview.classList.add('is-empty');
+          codeEl.innerHTML = '';
+        }
+      };
+      updatePreview();
+
+      langSelect.addEventListener('change', () => {
+        block.lang = langSelect.value;
+        updatePreview();
+        this.markDirty();
+      });
+
+      preview.addEventListener('click', () => {
+        const sel = window.getSelection ? String(window.getSelection()) : '';
+        if (sel && sel.trim().length > 0) return;
+        this.focusBlock(block.id, (block.code || '').length);
+      });
+
       const ta = document.createElement('textarea');
       ta.className = 'code-block-textarea';
       ta.spellcheck = false;
@@ -1363,7 +1840,16 @@
 
       ta.addEventListener('focus', () => {
         this._focusedBlockId = block.id;
+        if (row) row.classList.add('is-focused');
         autoResizeTextarea(ta);
+      });
+      ta.addEventListener('blur', () => {
+        setTimeout(() => {
+          if (document.activeElement !== ta && document.activeElement !== langSelect) {
+            if (row) row.classList.remove('is-focused');
+            updatePreview();
+          }
+        }, 100);
       });
       ta.addEventListener('input', () => {
         block.code = ta.value;
@@ -1396,6 +1882,7 @@
       });
 
       box.appendChild(header);
+      box.appendChild(preview);
       box.appendChild(ta);
       return box;
     },

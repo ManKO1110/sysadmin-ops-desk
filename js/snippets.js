@@ -201,6 +201,10 @@
           ? tags.map((t) => `<button type="button" class="tag tag-chip" data-snp-tag="${kernel.escapeHtml(t)}">#${kernel.escapeHtml(t)}</button>`).join('')
           : '<span class="muted" style="font-size:11.5px">No tags</span>';
 
+        const highlightedCardCode = window.SyntaxHighlighter
+          ? window.SyntaxHighlighter.highlight(snp.code || '', snp.language || 'bash')
+          : kernel.escapeHtml(snp.code || '');
+
         card.innerHTML = `
           <div class="snippet-card-header">
             <div style="min-width:0;flex:1">
@@ -215,7 +219,7 @@
               <span class="mono muted" style="font-size:11px">snippets/${kernel.escapeHtml(snp.filename)}</span>
               <button type="button" class="btn btn-primary btn-xs" data-snp-copy>Copy</button>
             </div>
-            <pre class="snippet-pre"><code>${kernel.escapeHtml(snp.code)}</code></pre>
+            <pre class="snippet-pre"><code class="syntax-code">${highlightedCardCode}</code></pre>
           </div>
 
           <div class="snippet-card-footer">
@@ -229,6 +233,8 @@
 
         card.addEventListener('click', (e) => {
           if (e.target.closest('button')) return;
+          const selectedText = window.getSelection ? String(window.getSelection()) : '';
+          if (selectedText && selectedText.trim().length > 0) return;
           this.openSnippetViewerModal(snp);
         });
 
@@ -298,7 +304,7 @@
           ${tags.length ? `<div class="host-tags-wrap">${tags.map((t) => `<span class="tag tag-chip">#${kernel.escapeHtml(t)}</span>`).join('')}</div>` : ''}
         </div>
 
-        <pre class="snippet-viewer-pre"><code id="snp-viewer-code"></code></pre>
+        <pre class="snippet-viewer-pre"><code id="snp-viewer-code" class="syntax-code"></code></pre>
 
         <div class="form-actions" style="justify-content:space-between;margin-top:4px">
           <div class="muted mono" style="font-size:11.5px">Updated ${new Date(snp.updatedAt || snp.lastModified || Date.now()).toLocaleString()}</div>
@@ -318,13 +324,18 @@
 
       const syncView = () => {
         if (viewMode === 'raw') {
-          codeEl.textContent = rawMd;
+          codeEl.innerHTML = window.SyntaxHighlighter
+            ? window.SyntaxHighlighter.highlight(rawMd, 'markdown')
+            : kernel.escapeHtml(rawMd);
           metaEl.classList.add('hidden');
           btnFmt.classList.remove('active');
           btnRaw.classList.add('active');
           btnCopy.textContent = 'Copy Raw .md';
         } else {
-          codeEl.textContent = snp.code || '';
+          const rawCode = snp.code || '';
+          codeEl.innerHTML = window.SyntaxHighlighter
+            ? window.SyntaxHighlighter.highlight(rawCode, snp.language || 'bash')
+            : kernel.escapeHtml(rawCode);
           metaEl.classList.remove('hidden');
           btnRaw.classList.remove('active');
           btnFmt.classList.add('active');

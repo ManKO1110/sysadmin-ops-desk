@@ -106,15 +106,24 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.7',
+    version: '1.0.8',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
     setStorageService(svc) { this.storage = svc; },
-    registerModule() {}
+    registerModule() {},
+    escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
   };
 
   const sandbox = {
     window: {},
+    document: { addEventListener() {}, removeEventListener() {} },
     Blob: FakeBlob,
     crypto: nodeCrypto.webcrypto,
     URL: {
@@ -139,11 +148,17 @@ function createSandbox() {
 
   const storageCode = fs.readFileSync(path.join(ROOT, 'js', 'storage.js'), 'utf8');
   vm.runInNewContext(storageCode, sandbox, { filename: 'js/storage.js' });
+  const syntaxCode = fs.readFileSync(path.join(ROOT, 'js', 'syntax.js'), 'utf8');
+  vm.runInNewContext(syntaxCode, sandbox, { filename: 'js/syntax.js' });
+  const notesCode = fs.readFileSync(path.join(ROOT, 'js', 'notes.js'), 'utf8');
+  vm.runInNewContext(notesCode, sandbox, { filename: 'js/notes.js' });
   const utilCode = fs.readFileSync(path.join(ROOT, 'js', 'utilities.js'), 'utf8');
   vm.runInNewContext(utilCode, sandbox, { filename: 'js/utilities.js' });
 
   return {
     storage: sandbox.window.StorageService,
+    syntax: sandbox.window.SyntaxHighlighter,
+    notesMd: sandbox.window.NotesMarkdown,
     utils: sandbox.window.OpsUtilities,
     bus,
     kernel,
@@ -508,9 +523,115 @@ async function runTests() {
     assert.ok(css.includes(':root[data-theme="dark"]'), 'Missing dark theme token block');
     assert.strictEqual(/url\(\s*['"]?https?:/i.test(css), false, 'External URL found in style.css');
 
-    // v1.0.7 shell contracts: centered topbar & opt-in modal backdrop close
+    // v1.0.7+ shell contracts: centered topbar, opt-in modal backdrop close, syntax & table stripe CSS
     assert.ok(html.includes('class="topbar-center"'), 'Missing .topbar-center container in index.html');
     assert.ok(html.includes('_modalCloseOnBackdrop'), 'Missing _modalCloseOnBackdrop guard in index.html');
+    assert.ok(html.includes('src="js/syntax.js"'), 'Missing js/syntax.js script tag in index.html');
+    assert.ok(css.includes('.notion-table tbody tr:nth-child(even)'), 'Missing table alternating row rule in style.css');
+    assert.ok(css.includes('.syntax-code .tok-keyword'), 'Missing syntax highlighting rules in style.css');
+  });
+
+  await test('15. Markdown Notes: blank spacing lines round-trip, Notepad smart paste, and inline glob/Cron safety', async () => {
+    const { notesMd, kernel } = createSandbox();
+
+    // A) Blank spacing lines (leading, between paragraphs, between bullets, and trailing) round-trip 1:1
+    const docBlocks = [
+      { id: 'b0', type: 'paragraph', text: '' },
+      { id: 'b1', type: 'paragraph', text: 'First paragraph' },
+      { id: 'b2', type: 'paragraph', text: '' },
+      { id: 'b3', type: 'paragraph', text: '' },
+      { id: 'b4', type: 'paragraph', text: 'Second paragraph' },
+      { id: 'b5', type: 'bullet', text: 'Item A' },
+      { id: 'b6', type: 'paragraph', text: '' },
+      { id: 'b7', type: 'bullet', text: 'Item B' },
+      { id: 'b8', type: 'paragraph', text: '' }
+    ];
+    const serialized = notesMd.serializeDocumentToMarkdown('Runbook Title', docBlocks);
+    const reparsed = notesMd.parseMarkdownToDocument(serialized);
+    assert.strictEqual(reparsed.pageTitle, 'Runbook Title');
+    assert.strictEqual(
+      JSON.stringify(reparsed.blocks.map((b) => ({ type: b.type, text: b.text }))),
+      JSON.stringify(docBlocks.map((b) => ({ type: b.type, text: b.text })))
+    );
+
+    // Also test without page title
+    const serializedNoTitle = notesMd.serializeDocumentToMarkdown('', docBlocks);
+    const reparsedNoTitle = notesMd.parseMarkdownToDocument(serializedNoTitle);
+    assert.strictEqual(reparsedNoTitle.pageTitle, '');
+    assert.strictEqual(
+      JSON.stringify(reparsedNoTitle.blocks.map((b) => ({ type: b.type, text: b.text }))),
+      JSON.stringify(docBlocks.map((b) => ({ type: b.type, text: b.text })))
+    );
+
+    // B) Notepad CRLF / BOM / NBSP / multi-line clipboard paste splits cleanly and preserves blank lines
+    const notepadClip = '\uFEFFServer: prod-web-01\r\nIP:\t10.0.1.10\u00A0\r\n\r\n• Restart nginx\r\n- [x] Verify TLS\r\n```bash\r\nnginx -t\r\n```\r\n';
+    const pastedBlocks = notesMd.parsePastedTextToBlocks(notepadClip);
+    assert.strictEqual(
+      JSON.stringify(pastedBlocks.map((b) => ({ type: b.type, text: b.text, code: b.code, checked: b.checked }))),
+      JSON.stringify([
+        { type: 'paragraph', text: 'Server: prod-web-01' },
+        { type: 'paragraph', text: 'IP:  10.0.1.10 ' },
+        { type: 'paragraph', text: '' },
+        { type: 'bullet', text: 'Restart nginx' },
+        { type: 'todo', text: 'Verify TLS', checked: true },
+        { type: 'code', code: 'nginx -t' }
+      ])
+    );
+
+    // C) Inline renderer must NOT corrupt Cron asterisks, file globs, or snake_case__identifiers
+    const esc = kernel.escapeHtml.bind(kernel);
+    const cronHtml = notesMd.renderInlineHtml('*/15 * * * * /usr/local/bin/db_backup_01.sh', esc);
+    assert.strictEqual(cronHtml.includes('<em>'), false, `Cron corrupted into italic: ${cronHtml}`);
+    assert.ok(cronHtml.includes('*/15 * * * *'));
+
+    const globHtml = notesMd.renderInlineHtml('Check /var/log/nginx/*.log and /etc/nginx/*.conf', esc);
+    assert.strictEqual(globHtml.includes('<em>'), false, `Glob corrupted into italic: ${globHtml}`);
+    assert.ok(globHtml.includes('/*.log') && globHtml.includes('/*.conf'));
+
+    const dunderHtml = notesMd.renderInlineHtml('env__prod_01 and env__uat_02', esc);
+    assert.strictEqual(dunderHtml.includes('<strong>'), false, `Dunder corrupted into bold: ${dunderHtml}`);
+
+    // Real Markdown emphasis still renders properly
+    const mdHtml = notesMd.renderInlineHtml('Run **nginx** in *dry-run* mode (`nginx -t`) and ~~old~~ [Docs](https://example.com)', esc);
+    assert.ok(mdHtml.includes('<strong>nginx</strong>'));
+    assert.ok(mdHtml.includes('<em>dry-run</em>'));
+    assert.ok(mdHtml.includes('<code class="inline-code">nginx -t</code>'));
+    assert.ok(mdHtml.includes('<del>old</del>'));
+    assert.ok(mdHtml.includes('href="https://example.com"'));
+  });
+
+  await test('16. Offline SyntaxHighlighter: lossless text invariant & XSS escaping across all languages', async () => {
+    const { syntax } = createSandbox();
+    const unescapeHtml = (html) => html
+      .replace(/<[^>]+>/g, '')
+      .replace(/&#39;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&gt;/g, '>')
+      .replace(/&lt;/g, '<')
+      .replace(/&amp;/g, '&');
+
+    const samples = [
+      ['bash', '# Check active connections\nsudo ss -tan \'( sport = :80 or sport = :443 )\' | awk \'{print $1}\' | sort | uniq -c 2>&1\ndocker ps --format "{{.Names}}" && curl https://10.0.1.10:8443/health#ok\n<script>alert("xss")</script>'],
+      ['powershell', '<# Audit services #>\nGet-Service -Name "nginx*" | Where-Object { $_.Status -eq "Running" -and $true }'],
+      ['sql', '-- Slow queries\nSELECT pid, usename, state FROM pg_stat_activity WHERE state != \'idle\' AND query_start < NOW() LIMIT 20;'],
+      ['yaml', 'apiVersion: v1\nkind: Service\nmetadata:\n  name: edge-proxy # inline comment\n  enabled: true\n  cidr: 10.0.1.0/24'],
+      ['json', '{\n  "host": "10.0.1.24",\n  "port": 5432,\n  "tls": true,\n  "notes": null\n}'],
+      ['nginx', 'server {\n  listen 443 ssl;\n  server_name edge.example.com;\n  location /api/ {\n    proxy_pass http://127.0.0.1:8080;\n  }\n}'],
+      ['python', '@retry\ndef check_host(ip="10.0.0.1"):\n    """Verify TCP socket"""\n    return True if ip else None'],
+      ['dockerfile', 'FROM alpine:3.20 AS base\nWORKDIR /app\nCOPY . .\nRUN apk add --no-cache curl && chmod +x /app/run.sh\nENTRYPOINT ["/app/run.sh"]'],
+      ['javascript', 'const port = 8080; // default\nasync function ping(url) { return await fetch(url); }'],
+      ['markdown', '---\ntitle: "Test Snippet"\ntags: [bash, ops]\n---\n\n```bash\nsystemctl reload nginx\n```'],
+      ['text', 'Plain <unsafe> & "raw" text']
+    ];
+
+    for (const [lang, sample] of samples) {
+      const html = syntax.highlight(sample, lang);
+      assert.strictEqual(html.includes('<script>'), false, `Unescaped <script> in ${lang}`);
+      assert.strictEqual(unescapeHtml(html), sample, `Lossless text mismatch for language "${lang}"`);
+      if (lang !== 'text') {
+        assert.ok(html.includes('class="tok-'), `Expected highlighted tokens for language "${lang}"`);
+      }
+    }
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);
