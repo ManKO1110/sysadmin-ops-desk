@@ -17,8 +17,8 @@ Always follow these hard constraints on every change:
 
 2. **Portable Workspace & Strict POSIX Relative Paths**:
    - Workspace layout inside any user-mounted folder: `data.json`, `notes/`, `snippets/`, `assets/`.
-   - Never store Base64 images or OS-specific absolute paths (`C:\...`) in Markdown. Save clipboard images to `assets/img_YYYYMMDD_HHMMSS.png` and insert `assets/img_...png`.
-   - Always resolve `assets/...` via `FileHandle` + `URL.createObjectURL()` and revoke old ObjectURLs via `StorageService.revokeAssetUrls()` on note switch, module deactivate, or workspace switch.
+   - Never store Base64 images, `blob:` URLs, or OS-specific absolute paths (`C:\...`, `file://`) in Markdown. Save clipboard/dropped images to monthly sharded POSIX paths `assets/YYYY-MM/img_YYYYMMDD_HHMMSS_<rand4>.webp` (default WebP 0.85, or `.png` lossless when toggled; legacy flat `assets/img_...png` remains readable) and strictly reject SVG uploads.
+   - Always resolve `assets/...` via `FileHandle` + ref-counted `acquireAssetUrl()`/`releaseAssetUrl()` (or `resolveAssetUrl()`) and revoke ObjectURLs via `StorageService.revokeAssetUrls()` on note switch, module deactivate, or workspace switch.
    - Never commit personal `workspace/` folders (excluded in `.gitignore`).
 
 3. **Micro-Kernel & Lifecycle Hygiene**:

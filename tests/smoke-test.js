@@ -46,6 +46,16 @@ class MockDirectoryHandle {
     this.kind = 'directory';
     this.name = name;
     this._entries = new Map();
+    this._permState = 'granted';
+    this._requestPermCalls = 0;
+  }
+  async queryPermission() {
+    return this._permState;
+  }
+  async requestPermission() {
+    this._requestPermCalls += 1;
+    this._permState = 'granted';
+    return 'granted';
   }
   async getDirectoryHandle(name, opts = {}) {
     const existing = this._entries.get(name);
@@ -85,11 +95,23 @@ function createSandbox() {
   let urlSeq = 0;
   const listeners = new Map();
   const toasts = [];
+  const modules = new Map();
 
   class FakeBlob {
     constructor(parts, opts = {}) {
-      this._mockBytes = parts.join('');
+      this._mockBytes = parts.map((p) => (typeof p === 'string' ? p : String(p))).join('');
       this.type = opts.type || 'image/png';
+      this.size = Buffer.byteLength(this._mockBytes);
+    }
+    async text() {
+      return this._mockBytes;
+    }
+    async arrayBuffer() {
+      const buf = Buffer.from(this._mockBytes, 'utf8');
+      return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    }
+    slice(start = 0, end = this._mockBytes.length) {
+      return new FakeBlob([this._mockBytes.slice(start, end)], { type: this.type });
     }
   }
 
@@ -106,11 +128,12 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.8',
+    version: '1.0.9',
+    activeModuleId: 'notes',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
     setStorageService(svc) { this.storage = svc; },
-    registerModule() {},
+    registerModule(mod) { if (mod && mod.id) modules.set(mod.id, mod); },
     escapeHtml(str) {
       return String(str ?? '')
         .replace(/&/g, '&amp;')
@@ -124,6 +147,8 @@ function createSandbox() {
   const sandbox = {
     window: {},
     document: { addEventListener() {}, removeEventListener() {} },
+    addEventListener() {},
+    removeEventListener() {},
     Blob: FakeBlob,
     crypto: nodeCrypto.webcrypto,
     URL: {
@@ -146,19 +171,29 @@ function createSandbox() {
   sandbox.window.AppKernel = kernel;
   sandbox.window.showDirectoryPicker = async () => new MockDirectoryHandle('picked');
 
-  const storageCode = fs.readFileSync(path.join(ROOT, 'js', 'storage.js'), 'utf8');
-  vm.runInNewContext(storageCode, sandbox, { filename: 'js/storage.js' });
-  const syntaxCode = fs.readFileSync(path.join(ROOT, 'js', 'syntax.js'), 'utf8');
-  vm.runInNewContext(syntaxCode, sandbox, { filename: 'js/syntax.js' });
-  const notesCode = fs.readFileSync(path.join(ROOT, 'js', 'notes.js'), 'utf8');
-  vm.runInNewContext(notesCode, sandbox, { filename: 'js/notes.js' });
-  const utilCode = fs.readFileSync(path.join(ROOT, 'js', 'utilities.js'), 'utf8');
-  vm.runInNewContext(utilCode, sandbox, { filename: 'js/utilities.js' });
+  const orderedScripts = [
+    'storage.js',
+    'syntax.js',
+    'notes-schema.js',
+    'notes-codec.js',
+    'notes-islands.js',
+    'notes-media.js',
+    'notes-editor.js',
+    'notes.js',
+    'utilities.js'
+  ];
+  for (const file of orderedScripts) {
+    const code = fs.readFileSync(path.join(ROOT, 'js', file), 'utf8');
+    vm.runInNewContext(code, sandbox, { filename: `js/${file}` });
+  }
 
   return {
     storage: sandbox.window.StorageService,
     syntax: sandbox.window.SyntaxHighlighter,
-    notesMd: sandbox.window.NotesMarkdown,
+    notesSchema: sandbox.window.NotesSchema,
+    notesCodec: sandbox.window.NotesCodec,
+    notesMedia: sandbox.window.NotesMedia,
+    notesModule: modules.get('notes'),
     utils: sandbox.window.OpsUtilities,
     bus,
     kernel,
@@ -302,17 +337,24 @@ async function runTests() {
     assert.ok(tree.notes.some((n) => n.path === 'tls.md'));
   });
 
-  await test('7. Asset save uses POSIX relative paths and ObjectURL cleanup revokes all URLs', async () => {
+  await test('7. Asset save uses monthly sharded POSIX relative paths, resolves legacy flat assets, and revokes ObjectURLs', async () => {
     const { storage, revokedUrls, FakeBlob } = createSandbox();
     const dir = new MockDirectoryHandle('assets-ops');
     await storage._mountHandle(dir);
 
     const rel = await storage.saveAsset(new FakeBlob(['pngdata'], { type: 'image/png' }));
-    assert.ok(/^assets\/img_\d{8}_\d{6}\.png$/.test(rel), `Unexpected path: ${rel}`);
+    assert.ok(/^assets\/\d{4}-\d{2}\/img_\d{8}_\d{6}_[a-f0-9]{4}\.png$/.test(rel), `Unexpected sharded path: ${rel}`);
     const url = await storage.resolveAssetUrl(rel);
     assert.ok(url && url.startsWith('blob:'));
+
+    // Legacy flat asset path remains readable
+    const flatRel = await storage.saveAsset(new FakeBlob(['legacy'], { type: 'image/png' }), 'legacy_flat.png');
+    assert.strictEqual(flatRel, 'assets/legacy_flat.png');
+    const flatUrl = await storage.resolveAssetUrl(flatRel);
+    assert.ok(flatUrl && flatUrl.startsWith('blob:'));
+
     storage.revokeAssetUrls();
-    assert.strictEqual(revokedUrls.length, 1);
+    assert.strictEqual(revokedUrls.length, 2);
   });
 
   await test('8. Snippets frontmatter CRUD handles backticks, --- lines, {{vars}}, malformed & unreadable files', async () => {
@@ -529,73 +571,60 @@ async function runTests() {
     assert.ok(html.includes('src="js/syntax.js"'), 'Missing js/syntax.js script tag in index.html');
     assert.ok(css.includes('.notion-table tbody tr:nth-child(even)'), 'Missing table alternating row rule in style.css');
     assert.ok(css.includes('.syntax-code .tok-keyword'), 'Missing syntax highlighting rules in style.css');
+
+    // v1.0.9 modular Notes scripts & semantic Light/Dark color tokens
+    for (const mod of ['notes-schema.js', 'notes-codec.js', 'notes-islands.js', 'notes-media.js', 'notes-editor.js']) {
+      assert.ok(html.includes(`src="js/${mod}"`), `Missing js/${mod} script tag in index.html`);
+    }
+    for (const token of ['--note-fg-red', '--note-fg-blue', '--note-bg-yellow', '--note-bg-green', '--notes-sidebar-width']) {
+      assert.ok(css.includes(token), `Missing ${token} in style.css`);
+    }
   });
 
   await test('15. Markdown Notes: blank spacing lines round-trip, Notepad smart paste, and inline glob/Cron safety', async () => {
-    const { notesMd, kernel } = createSandbox();
+    const { notesCodec, kernel } = createSandbox();
 
     // A) Blank spacing lines (leading, between paragraphs, between bullets, and trailing) round-trip 1:1
-    const docBlocks = [
-      { id: 'b0', type: 'paragraph', text: '' },
-      { id: 'b1', type: 'paragraph', text: 'First paragraph' },
-      { id: 'b2', type: 'paragraph', text: '' },
-      { id: 'b3', type: 'paragraph', text: '' },
-      { id: 'b4', type: 'paragraph', text: 'Second paragraph' },
-      { id: 'b5', type: 'bullet', text: 'Item A' },
-      { id: 'b6', type: 'paragraph', text: '' },
-      { id: 'b7', type: 'bullet', text: 'Item B' },
-      { id: 'b8', type: 'paragraph', text: '' }
-    ];
-    const serialized = notesMd.serializeDocumentToMarkdown('Runbook Title', docBlocks);
-    const reparsed = notesMd.parseMarkdownToDocument(serialized);
-    assert.strictEqual(reparsed.pageTitle, 'Runbook Title');
-    assert.strictEqual(
-      JSON.stringify(reparsed.blocks.map((b) => ({ type: b.type, text: b.text }))),
-      JSON.stringify(docBlocks.map((b) => ({ type: b.type, text: b.text })))
-    );
+    const sourceMd = '# Runbook Title\n\n\nFirst paragraph\n\n\n\nSecond paragraph\n\n- Item A\n\n\n- Item B\n\n';
+    const parsed = notesCodec.parseMarkdownToCanonicalHtml(sourceMd);
+    assert.strictEqual(parsed.pageTitle, 'Runbook Title');
+    const roundTripped = notesCodec.serializeCanonicalHtmlToMarkdown(parsed.pageTitle, parsed.html);
+    assert.strictEqual(roundTripped, sourceMd);
 
     // Also test without page title
-    const serializedNoTitle = notesMd.serializeDocumentToMarkdown('', docBlocks);
-    const reparsedNoTitle = notesMd.parseMarkdownToDocument(serializedNoTitle);
-    assert.strictEqual(reparsedNoTitle.pageTitle, '');
-    assert.strictEqual(
-      JSON.stringify(reparsedNoTitle.blocks.map((b) => ({ type: b.type, text: b.text }))),
-      JSON.stringify(docBlocks.map((b) => ({ type: b.type, text: b.text })))
-    );
+    const noTitleMd = '\nFirst line\n\n\nSecond line\n\n';
+    const parsedNoTitle = notesCodec.parseMarkdownToCanonicalHtml(noTitleMd);
+    assert.strictEqual(parsedNoTitle.pageTitle, '');
+    assert.strictEqual(notesCodec.serializeCanonicalHtmlToMarkdown('', parsedNoTitle.html), noTitleMd);
 
     // B) Notepad CRLF / BOM / NBSP / multi-line clipboard paste splits cleanly and preserves blank lines
     const notepadClip = '\uFEFFServer: prod-web-01\r\nIP:\t10.0.1.10\u00A0\r\n\r\n• Restart nginx\r\n- [x] Verify TLS\r\n```bash\r\nnginx -t\r\n```\r\n';
-    const pastedBlocks = notesMd.parsePastedTextToBlocks(notepadClip);
-    assert.strictEqual(
-      JSON.stringify(pastedBlocks.map((b) => ({ type: b.type, text: b.text, code: b.code, checked: b.checked }))),
-      JSON.stringify([
-        { type: 'paragraph', text: 'Server: prod-web-01' },
-        { type: 'paragraph', text: 'IP:  10.0.1.10 ' },
-        { type: 'paragraph', text: '' },
-        { type: 'bullet', text: 'Restart nginx' },
-        { type: 'todo', text: 'Verify TLS', checked: true },
-        { type: 'code', code: 'nginx -t' }
-      ])
-    );
+    const pastedHtml = notesCodec.parsePastedPlainTextToHtml(notepadClip);
+    assert.ok(pastedHtml.includes('<p>Server: prod-web-01</p>'));
+    assert.ok(pastedHtml.includes('<p>IP:  10.0.1.10 </p>'));
+    assert.ok(pastedHtml.includes('<p class="note-spacer"><br></p>'));
+    assert.ok(pastedHtml.includes('<ul><li>Restart nginx</li></ul>'));
+    assert.ok(pastedHtml.includes('<ul class="note-checklist"><li data-checked="true">Verify TLS</li></ul>'));
+    assert.ok(pastedHtml.includes('note-code-island') && pastedHtml.includes('nginx -t'));
 
     // C) Inline renderer must NOT corrupt Cron asterisks, file globs, or snake_case__identifiers
     const esc = kernel.escapeHtml.bind(kernel);
-    const cronHtml = notesMd.renderInlineHtml('*/15 * * * * /usr/local/bin/db_backup_01.sh', esc);
+    const cronHtml = notesCodec.renderInlineHtml('*/15 * * * * /usr/local/bin/db_backup_01.sh', esc);
     assert.strictEqual(cronHtml.includes('<em>'), false, `Cron corrupted into italic: ${cronHtml}`);
     assert.ok(cronHtml.includes('*/15 * * * *'));
 
-    const globHtml = notesMd.renderInlineHtml('Check /var/log/nginx/*.log and /etc/nginx/*.conf', esc);
+    const globHtml = notesCodec.renderInlineHtml('Check /var/log/nginx/*.log and /etc/nginx/*.conf', esc);
     assert.strictEqual(globHtml.includes('<em>'), false, `Glob corrupted into italic: ${globHtml}`);
     assert.ok(globHtml.includes('/*.log') && globHtml.includes('/*.conf'));
 
-    const dunderHtml = notesMd.renderInlineHtml('env__prod_01 and env__uat_02', esc);
+    const dunderHtml = notesCodec.renderInlineHtml('env__prod_01 and env__uat_02', esc);
     assert.strictEqual(dunderHtml.includes('<strong>'), false, `Dunder corrupted into bold: ${dunderHtml}`);
 
     // Real Markdown emphasis still renders properly
-    const mdHtml = notesMd.renderInlineHtml('Run **nginx** in *dry-run* mode (`nginx -t`) and ~~old~~ [Docs](https://example.com)', esc);
+    const mdHtml = notesCodec.renderInlineHtml('Run **nginx** in *dry-run* mode (`nginx -t`) and ~~old~~ [Docs](https://example.com)', esc);
     assert.ok(mdHtml.includes('<strong>nginx</strong>'));
     assert.ok(mdHtml.includes('<em>dry-run</em>'));
-    assert.ok(mdHtml.includes('<code class="inline-code">nginx -t</code>'));
+    assert.ok(mdHtml.includes('<code>nginx -t</code>'));
     assert.ok(mdHtml.includes('<del>old</del>'));
     assert.ok(mdHtml.includes('href="https://example.com"'));
   });
@@ -632,6 +661,251 @@ async function runTests() {
         assert.ok(html.includes('class="tok-'), `Expected highlighted tokens for language "${lang}"`);
       }
     }
+  });
+
+  await test('17. NotesSchema: XSS sanitization, DOM-clobbering block, SVG guard & normalizeAssetPath precedence', async () => {
+    const { notesSchema } = createSandbox();
+
+    const dirtyHtml = `
+      <p id="app-shell" class="evil" style="color:black;background:white" contenteditable="false">
+        <script>alert(1)</script>
+        <svg onload="alert(2)"><circle r="10"/></svg>
+        <img src="https://evil.example/pixel.png" onerror="alert(3)">
+        <img src="file:///C:/Users/admin/AppData/Local/Temp/onenote.png">
+        <a href="javascript:alert(4)">BadLink</a>
+        <a href="https://ops.internal/runbook">GoodLink</a>
+        <span data-fg="red" style="color:pink">Alert</span>
+        <mark data-bg="yellow" onclick="steal()">Note</mark>
+      </p>
+    `;
+    const res = notesSchema.sanitizeHtml(dirtyHtml);
+    assert.strictEqual(res.html.includes('<script'), false);
+    assert.strictEqual(res.html.includes('<svg'), false);
+    assert.strictEqual(res.html.includes('onerror'), false);
+    assert.strictEqual(res.html.includes('onclick'), false);
+    assert.strictEqual(res.html.includes('javascript:'), false);
+    assert.strictEqual(res.html.includes('style='), false);
+    assert.strictEqual(res.html.includes('id='), false);
+    assert.strictEqual(res.html.includes('contenteditable='), false);
+    assert.strictEqual(res.html.includes('evil.example'), false);
+    assert.ok(res.html.includes('href="https://ops.internal/runbook"'));
+    assert.ok(res.html.includes('<span data-fg="red">Alert</span>'));
+    assert.ok(res.html.includes('<mark data-bg="yellow">Note</mark>'));
+    assert.ok(res.warnings.length >= 2, 'Expected warnings for remote http(s) and file:// images');
+
+    // SVG detection by MIME and content sniff
+    assert.strictEqual(notesSchema.isSvgBlobOrText('image/svg+xml', ''), true);
+    assert.strictEqual(notesSchema.isSvgBlobOrText('image/png', '<svg xmlns="http://www.w3.org/2000/svg"></svg>'), true);
+    assert.strictEqual(notesSchema.isSvgBlobOrText('image/png', '<?xml version="1.0"?><svg></svg>'), true);
+    assert.strictEqual(notesSchema.isSvgBlobOrText('image/webp', 'RIFF....WEBP'), false);
+
+    // normalizeAssetPath precedence: strip leading ./ or ../ only before assets/, reject traversal inside assets/
+    assert.strictEqual(notesSchema.normalizeAssetPath('./assets/2026-12/img_1.webp'), 'assets/2026-12/img_1.webp');
+    assert.strictEqual(notesSchema.normalizeAssetPath('../../assets/img_1.png'), 'assets/img_1.png');
+    assert.strictEqual(notesSchema.normalizeAssetPath('assets/../etc/passwd'), null);
+    assert.strictEqual(notesSchema.normalizeAssetPath('blob:https://local/123'), null);
+    assert.strictEqual(notesSchema.normalizeAssetPath('data:image/png;base64,AAA'), null);
+    assert.strictEqual(notesSchema.normalizeAssetPath('C:\\Users\\a\\img.png'), null);
+    assert.strictEqual(notesSchema.normalizeAssetPath('assets/icon.svg'), null);
+  });
+
+  await test('18. NotesCodec: semantic HTML-in-Markdown round-trip, guardian/uploading omission & pre-write disk guard', async () => {
+    const { notesCodec, notesSchema } = createSandbox();
+
+    const richMd = [
+      '# Incident 404',
+      '',
+      'Status: <span data-fg="red">Critical</span> <mark data-bg="yellow">Action Required</mark> <u>Now</u>',
+      '',
+      '- [x] Drain edge node',
+      '- [ ] Rotate TLS cert',
+      '',
+      '<figure data-align="left"><img src="assets/2026-12/img_20261228_100000_abcd.webp" alt="Terminal Output" width="520" data-w="1920" data-h="1080"></figure>',
+      '',
+      '```html',
+      '<script>console.log("safe inside fenced code")</script>',
+      '```',
+      ''
+    ].join('\n');
+
+    const parsed = notesCodec.parseMarkdownToCanonicalHtml(richMd);
+    assert.strictEqual(parsed.pageTitle, 'Incident 404');
+    assert.ok(parsed.html.includes('data-asset-src="assets/2026-12/img_20261228_100000_abcd.webp"'));
+    assert.strictEqual(/\ssrc="assets\//.test(parsed.html), false, 'Live DOM must not emit raw src="assets/..."');
+    assert.ok(parsed.html.includes('safe inside fenced code'), 'Fenced code block must preserve raw HTML text');
+
+    // Inject synthetic guardian spacer and transient .is-uploading figure; both must be omitted on serialize
+    const htmlWithTransients =
+      '<p class="note-guardian" data-guardian="true"><br></p>' +
+      parsed.html +
+      '<figure class="note-island note-image-island is-uploading"><div class="note-img-uploading-box">Saving...</div></figure>';
+    const roundTripped = notesCodec.serializeCanonicalHtmlToMarkdown(parsed.pageTitle, htmlWithTransients);
+    assert.strictEqual(roundTripped, richMd);
+
+    // Pre-write guard rejects blob:, data:image/, file:// outside fenced code
+    assert.throws(() => notesSchema.assertCleanMarkdownForDisk('![x](blob:http://localhost/abc)'), /Blocked unsafe/);
+    assert.throws(() => notesSchema.assertCleanMarkdownForDisk('![x](data:image/png;base64,AAAA)'), /Blocked unsafe/);
+    assert.throws(() => notesSchema.assertCleanMarkdownForDisk('<img src="file:///C:/temp/a.png">'), /Blocked unsafe/);
+    // Literal blob: inside a fenced code tutorial is allowed
+    assert.strictEqual(notesSchema.assertCleanMarkdownForDisk('```js\nconst u = "blob:test";\n```\n'), true);
+  });
+
+  await test('19. NotesCodec: clipboard intent classifier (Excel table vs Outlook layout vs multi-image vs Notepad)', async () => {
+    const { notesCodec, FakeBlob } = createSandbox();
+
+    // Excel puts BOTH HTML table and fallback image/png -> must pick excel-table
+    const excelHtml = '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><table><tr><td>Host</td><td>IP</td></tr><tr><td>web-01</td><td>10.0.1.10</td></tr></table></html>';
+    const excelIntent = notesCodec.classifyClipboardIntent({
+      html: excelHtml,
+      plainText: 'Host\tIP\nweb-01\t10.0.1.10',
+      imageFiles: [new FakeBlob(['fallback'], { type: 'image/png' })]
+    });
+    assert.strictEqual(excelIntent.kind, 'excel-table');
+    assert.strictEqual(JSON.stringify(excelIntent.rows), JSON.stringify([['Host', 'IP'], ['web-01', '10.0.1.10']]));
+
+    // Outlook layout table with role="presentation" must NOT become a data table
+    const outlookHtml = '<table role="presentation"><tr><td>Hello team</td></tr></table>';
+    const outlookIntent = notesCodec.classifyClipboardIntent({ html: outlookHtml, plainText: 'Hello team', imageFiles: [] });
+    assert.strictEqual(outlookIntent.kind, 'rich-html');
+
+    // Multi-image Snipping Tool / file copy returns ALL images
+    const img1 = new FakeBlob(['img1'], { type: 'image/png' });
+    const img2 = new FakeBlob(['img2'], { type: 'image/webp' });
+    const multiImgIntent = notesCodec.classifyClipboardIntent({ html: '', plainText: '', imageFiles: [img1, img2] });
+    assert.strictEqual(multiImgIntent.kind, 'images');
+    assert.strictEqual(multiImgIntent.files.length, 2);
+
+    // Notepad plain text
+    const notepadIntent = notesCodec.classifyClipboardIntent({ html: '', plainText: 'line 1\r\n\r\nline 2', imageFiles: [] });
+    assert.strictEqual(notepadIntent.kind, 'plain-text');
+    assert.strictEqual(notepadIntent.text, 'line 1\n\nline 2');
+  });
+
+  await test('20. LocalStorageService: lazy O(1) tree cache, workspaceId UUID, in-place re-auth, ref-counted URLs, SVG block & orphan delete', async () => {
+    const { storage, bus, revokedUrls, FakeBlob } = createSandbox();
+    const dir = new MockDirectoryHandle('scale-ws');
+    await storage._mountHandle(dir);
+
+    // Workspace UUID persists and survives _normalizeData
+    const wsId = storage.getWorkspaceId();
+    assert.ok(wsId && wsId.length >= 8);
+    assert.strictEqual(storage.getSettings().notesImageFormat, 'webp');
+
+    // In-place requestWritePermission does NOT emit workspace:connected
+    let remountCount = 0;
+    bus.on('workspace:connected', () => { remountCount += 1; });
+    dir._permState = 'prompt';
+    const permOk = await storage.requestWritePermission();
+    assert.strictEqual(permOk, true);
+    assert.strictEqual(dir._requestPermCalls, 1);
+    assert.strictEqual(remountCount, 0, 'requestWritePermission must never emit workspace:connected');
+
+    // Lazy cache: populate via initial listNotesTree(), then verify O(1) patching without rescanning
+    await storage.createFolder('infra/k8s');
+    await storage.writeNote('infra/k8s/pods.md', '# Pods\n');
+    const initialTree = await storage.listNotesTree();
+    assert.ok(initialTree.folders.includes('infra') && initialTree.folders.includes('infra/k8s'));
+    assert.ok(initialTree.notes.some((n) => n.path === 'infra/k8s/pods.md' && n.filename === 'infra/k8s/pods.md'));
+
+    // Replace notesHandle.entries() with a trap to prove writeNote/deleteFolder do NOT rescan disk
+    let walkCount = 0;
+    const origEntries = storage.notesHandle.entries.bind(storage.notesHandle);
+    storage.notesHandle.entries = async function* () { walkCount += 1; yield* origEntries(); };
+    await storage.writeNote('infra/k8s/pods.md', '# Pods\nUpdated body');
+    const cachedTree = await storage.listNotesTree();
+    assert.strictEqual(walkCount, 0, 'Cached listNotesTree() must not rescan notes/ on writeNote');
+    assert.ok(cachedTree.notes.find((n) => n.path === 'infra/k8s/pods.md').size > 10);
+
+    await storage.deleteFolder('infra');
+    const afterDelTree = await storage.listNotesTree();
+    assert.strictEqual(afterDelTree.folders.includes('infra'), false);
+    assert.strictEqual(afterDelTree.folders.includes('infra/k8s'), false);
+    assert.strictEqual(afterDelTree.notes.some((n) => n.path === 'infra/k8s/pods.md'), false);
+
+    // Parallel saveAsset() uniqueness + SVG block + ref-counted ObjectURLs + listAssetsRecursive/deleteAsset
+    const [p1, p2, p3] = await Promise.all([
+      storage.saveAsset(new FakeBlob(['a'], { type: 'image/webp' })),
+      storage.saveAsset(new FakeBlob(['b'], { type: 'image/webp' })),
+      storage.saveAsset(new FakeBlob(['c'], { type: 'image/webp' }))
+    ]);
+    assert.strictEqual(new Set([p1, p2, p3]).size, 3, 'Parallel saveAsset calls must produce unique paths');
+    await assert.rejects(() => storage.saveAsset(new FakeBlob(['<svg></svg>'], { type: 'image/svg+xml' })), /SVG images are blocked/);
+    await assert.rejects(() => storage.saveAsset(new FakeBlob(['<svg onload=1></svg>'], { type: 'image/png' })), /SVG images are blocked/);
+
+    // Ref-counted ObjectURLs: 2 acquires -> 1 release keeps URL alive -> 2nd release revokes it
+    const u1 = await storage.acquireAssetUrl(p1);
+    const u2 = await storage.acquireAssetUrl(p1);
+    assert.strictEqual(u1, u2);
+    storage.releaseAssetUrl(p1);
+    assert.strictEqual(revokedUrls.length, 0, 'Must not revoke shared ObjectURL while refCount > 0');
+    storage.releaseAssetUrl(p1);
+    assert.strictEqual(revokedUrls.length, 1, 'Must revoke ObjectURL once refCount drops to 0');
+
+    const listedAssets = await storage.listAssetsRecursive();
+    assert.strictEqual(listedAssets.length, 3);
+    await storage.deleteAsset(p2);
+    assert.strictEqual(await storage.assetExists(p2), false);
+    assert.strictEqual((await storage.listAssetsRecursive()).length, 2);
+  });
+
+  await test('21. Notes safety: mid-upload note-switch isolation, failed write preserving _dirty, and fail-closed orphan scan', async () => {
+    const { storage, notesMedia, notesModule, kernel, bus, FakeBlob } = createSandbox();
+    const dir = new MockDirectoryHandle('safety-ws');
+    await storage._mountHandle(dir);
+    await storage.writeNote('note-a.md', '# Note A\n');
+    await storage.writeNote('note-b.md', '# Note B\n');
+
+    // A) Mid-upload note switch: user starts upload on note-a (session 1), switches to note-b (session 2)
+    let activeSession = { filename: 'note-a.md', editSessionId: 1 };
+    let hydratedCount = 0;
+    const switchNotices = [];
+    const origSave = storage.saveAsset.bind(storage);
+    storage.saveAsset = async (blob, opts) => {
+      // Simulate user switching to note-b mid-upload
+      activeSession = { filename: 'note-b.md', editSessionId: 2 };
+      return origSave(blob, opts);
+    };
+
+    const saved = await notesMedia.ingestImageBlobs([new FakeBlob(['shot'], { type: 'image/png' })], {
+      targetFilename: 'note-a.md',
+      editSessionId: 1,
+      isSameSession: (fn, sid) => activeSession.filename === fn && activeSession.editSessionId === sid,
+      insertPlaceholder: () => ({ id: 'ph1' }),
+      onHydrate: () => { hydratedCount += 1; },
+      onSwitchNotice: (rel) => switchNotices.push(rel),
+      onError: (err) => { throw err; },
+      storage,
+      format: 'png'
+    });
+    assert.strictEqual(saved.length, 1);
+    assert.strictEqual(hydratedCount, 0, 'Must NOT hydrate switched note DOM');
+    assert.strictEqual(switchNotices.length, 1, 'Must notify user of saved asset path on note switch');
+
+    // B) Failed writeNote preserves _dirty === true
+    const ctx = { storage, kernel, bus, onCleanup() {} };
+    notesModule.mount({ querySelector: () => null }, ctx);
+    notesModule._activeFilename = 'note-a.md';
+    notesModule._dirty = true;
+    notesModule._mode = 'raw';
+    notesModule._getCurrentMarkdownText = () => '# Unsaved critical edits\n';
+    const origWriteNote = storage.writeNote.bind(storage);
+    storage.writeNote = async () => { throw Object.assign(new Error('Permission expired'), { name: 'NotAllowedError' }); };
+    await notesModule.flushEditorSave();
+    assert.strictEqual(notesModule._dirty, true, 'Failed writeNote must keep _dirty === true');
+    assert.ok(notesModule._lastSaveError, 'Failed writeNote must record save error for recovery banner');
+
+    // C) Fail-closed scanUnusedAssets aborts when any .md file is unreadable
+    storage.writeNote = origWriteNote;
+    notesModule._dirty = false;
+    const lockedHandle = await storage.notesHandle.getFileHandle('unreadable.md', { create: true });
+    lockedHandle._broken = true;
+    // Inject into cache via direct read failure (simulate readable metadata but unreadable body)
+    const origRead = storage.readNote.bind(storage);
+    storage.readNote = async (p) => {
+      if (p === 'note-b.md') throw new Error('Disk I/O error');
+      return origRead(p);
+    };
+    await assert.rejects(() => notesModule.scanUnusedAssets(), /fail-closed/i);
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);

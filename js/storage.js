@@ -42,7 +42,11 @@
       this._data = this._createDefaultData();
       this._saveTimer = null;
       this._writeChain = Promise.resolve();
-      this._assetUrlCache = new Map();
+      this._activeWrites = 0;
+      this._assetWriteChain = Promise.resolve();
+      this._activeAssetWrites = 0;
+      this._notesTreeCache = null;
+      this._assetUrlCache = new Map(); // Map<relPath, { url, refCount }>
 
       this._vaultKey = null;
       this._vaultSecrets = null;
@@ -61,12 +65,31 @@
       return this.rootHandle ? this.rootHandle.name : null;
     }
 
+    getWorkspaceId() {
+      return this._data?.meta?.workspaceId || this.getWorkspaceName() || 'default';
+    }
+
+    _generateWorkspaceId() {
+      try {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+          return crypto.randomUUID();
+        }
+        if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+          const b = new Uint8Array(16);
+          crypto.getRandomValues(b);
+          return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+        }
+      } catch (_) {}
+      return `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+
     _createDefaultData() {
       const now = new Date().toISOString();
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.8',
+          appVersion: this.kernel ? this.kernel.version : '1.0.9',
+          workspaceId: this._generateWorkspaceId(),
           createdAt: now,
           updatedAt: now,
           revision: 1
@@ -75,7 +98,8 @@
           expiryWarningDays: 30,
           defaultSshUser: 'root',
           defaultSshPort: 22,
-          environments: ['Prod', 'UAT', 'Dev', 'Infra']
+          environments: ['Prod', 'UAT', 'Dev', 'Infra'],
+          notesImageFormat: 'webp'
         },
         tasks: [],
         inventory: [],
@@ -118,14 +142,22 @@
       normalizedInventory.forEach((h) => pushEnv(h.environment));
       if (envSet.length === 0) defaults.settings.environments.forEach(pushEnv);
 
+      const rawMeta = parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta) ? parsed.meta : {};
+      const existingWsId = typeof rawMeta.workspaceId === 'string' && rawMeta.workspaceId.trim()
+        ? rawMeta.workspaceId.trim()
+        : defaults.meta.workspaceId;
+      const rawImgFmt = String(parsed.settings?.notesImageFormat || '').trim().toLowerCase();
+      const notesImageFormat = rawImgFmt === 'png' ? 'png' : 'webp';
+
       return {
         // Preserve unknown future top-level keys for forward/backward version safety
         ...parsed,
         meta: {
           ...defaults.meta,
-          ...(parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta) ? parsed.meta : {}),
+          ...rawMeta,
+          workspaceId: existingWsId,
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.8'
+          appVersion: this.kernel ? this.kernel.version : '1.0.9'
         },
         settings: {
           ...defaults.settings,
@@ -135,7 +167,8 @@
             : defaults.settings.expiryWarningDays,
           defaultSshPort: this._normalizePort(parsed.settings?.defaultSshPort, defaults.settings.defaultSshPort),
           defaultSshUser: String(parsed.settings?.defaultSshUser || defaults.settings.defaultSshUser).trim() || 'root',
-          environments: envSet
+          environments: envSet,
+          notesImageFormat
         },
         tasks: normalizedTasks,
         inventory: normalizedInventory,
@@ -264,6 +297,26 @@
       return this.getWorkspaceName();
     }
 
+    /**
+     * Request readwrite permission on the currently mounted rootHandle in place
+     * without remounting or emitting workspace:connected (preserves unsaved editor state).
+     */
+    async requestWritePermission() {
+      if (!this.rootHandle) {
+        throw new Error('No mounted workspace to re-authorize.');
+      }
+      const opts = { mode: 'readwrite' };
+      if (typeof this.rootHandle.queryPermission === 'function') {
+        const current = await this.rootHandle.queryPermission(opts);
+        if (current === 'granted') return true;
+      }
+      if (typeof this.rootHandle.requestPermission !== 'function') {
+        return true;
+      }
+      const next = await this.rootHandle.requestPermission(opts);
+      return next === 'granted';
+    }
+
     async getRememberedWorkspaceName() {
       const handle = await this._loadRememberedHandle();
       return handle ? handle.name : null;
@@ -274,6 +327,7 @@
      */
     async _mountHandle(dirHandle) {
       this.revokeAssetUrls();
+      this._notesTreeCache = null;
       this.lockVault('switch');
       if (this._saveTimer) {
         clearTimeout(this._saveTimer);
@@ -815,13 +869,39 @@
     }
 
     _enqueueWrite(fn) {
-      const next = this._writeChain.then(fn, fn);
+      const wrapped = async () => {
+        this._activeWrites += 1;
+        try {
+          return await fn();
+        } finally {
+          this._activeWrites = Math.max(0, this._activeWrites - 1);
+        }
+      };
+      const next = this._writeChain.then(wrapped, wrapped);
       this._writeChain = next.catch(() => {});
       return next;
     }
 
+    _enqueueAssetWrite(fn) {
+      const wrapped = async () => {
+        this._activeAssetWrites += 1;
+        try {
+          return await fn();
+        } finally {
+          this._activeAssetWrites = Math.max(0, this._activeAssetWrites - 1);
+        }
+      };
+      const next = this._assetWriteChain.then(wrapped, wrapped);
+      this._assetWriteChain = next.catch(() => {});
+      return next;
+    }
+
+    async drainWriteQueues() {
+      await Promise.all([this._writeChain, this._assetWriteChain]);
+    }
+
     // ------------------------------------------------------------------------
-    // Markdown Notes & Folders CRUD (notes/**/*.md)
+    // Markdown Notes & Folders CRUD (notes/**/*.md) with Lazy O(1) Tree Cache
     // ------------------------------------------------------------------------
 
     _sanitizeSegment(seg) {
@@ -884,30 +964,76 @@
       return dir;
     }
 
-    async listNotesTree() {
-      if (!this.isConnected()) return { folders: [], notes: [] };
-      const folders = [];
-      const notes = [];
+    _cacheAddFolderAncestors(folderPath) {
+      if (!this._notesTreeCache || !folderPath) return;
+      let acc = '';
+      for (const seg of folderPath.split('/').filter(Boolean)) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        this._notesTreeCache.folders.add(acc);
+      }
+    }
 
-      const walk = async (dirHandle, prefix) => {
+    _cacheDeleteFolderSubtree(folderPath) {
+      if (!this._notesTreeCache || !folderPath) return;
+      const prefix = `${folderPath}/`;
+      for (const f of Array.from(this._notesTreeCache.folders)) {
+        if (f === folderPath || f.startsWith(prefix)) {
+          this._notesTreeCache.folders.delete(f);
+        }
+      }
+      for (const [p, meta] of Array.from(this._notesTreeCache.notes.entries())) {
+        if (meta.folder === folderPath || meta.folder.startsWith(prefix) || p.startsWith(prefix)) {
+          this._notesTreeCache.notes.delete(p);
+        }
+      }
+    }
+
+    _cacheUpsertNote(meta) {
+      if (!this._notesTreeCache || !meta || !meta.path) return;
+      if (meta.folder) this._cacheAddFolderAncestors(meta.folder);
+      this._notesTreeCache.notes.set(meta.path, {
+        path: meta.path,
+        filename: meta.path,
+        name: meta.name,
+        folder: meta.folder || '',
+        size: Number(meta.size) || 0,
+        lastModified: Number(meta.lastModified) || Date.now()
+      });
+    }
+
+    _cacheDeleteNote(safePath) {
+      if (!this._notesTreeCache) return;
+      this._notesTreeCache.notes.delete(safePath);
+    }
+
+    _snapshotNotesTreeCache() {
+      const folders = Array.from(this._notesTreeCache.folders).sort((a, b) => a.localeCompare(b));
+      const notes = Array.from(this._notesTreeCache.notes.values())
+        .map((n) => ({ ...n }))
+        .sort((a, b) => b.lastModified - a.lastModified || a.path.localeCompare(b.path));
+      return { folders, notes };
+    }
+
+    async listNotesTree({ force = false } = {}) {
+      if (!this.isConnected()) return { folders: [], notes: [] };
+      if (!force && this._notesTreeCache) {
+        return this._snapshotNotesTreeCache();
+      }
+
+      const folderSet = new Set();
+      const fileHandles = [];
+
+      const walkDirs = async (dirHandle, prefix) => {
         try {
           for await (const [name, handle] of dirHandle.entries()) {
             if (name.startsWith('.')) continue;
             const relPath = prefix ? `${prefix}/${name}` : name;
             try {
               if (handle.kind === 'directory') {
-                folders.push(relPath);
-                await walk(handle, relPath);
+                folderSet.add(relPath);
+                await walkDirs(handle, relPath);
               } else if (handle.kind === 'file' && name.toLowerCase().endsWith('.md')) {
-                const file = await handle.getFile();
-                notes.push({
-                  path: relPath,
-                  filename: relPath,
-                  name,
-                  folder: prefix,
-                  size: file.size,
-                  lastModified: file.lastModified
-                });
+                fileHandles.push({ relPath, name, folder: prefix, handle });
               }
             } catch (entryErr) {
               console.warn(`[LocalStorageService] Skipped unreadable entry "${relPath}":`, entryErr);
@@ -918,14 +1044,40 @@
         }
       };
 
-      await walk(this.notesHandle, '');
-      folders.sort((a, b) => a.localeCompare(b));
-      notes.sort((a, b) => b.lastModified - a.lastModified || a.path.localeCompare(b.path));
-      return { folders, notes };
+      await walkDirs(this.notesHandle, '');
+
+      const notesMap = new Map();
+      const CONCURRENCY = 16;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < fileHandles.length) {
+          const item = fileHandles[cursor];
+          cursor += 1;
+          try {
+            const file = await item.handle.getFile();
+            notesMap.set(item.relPath, {
+              path: item.relPath,
+              filename: item.relPath,
+              name: item.name,
+              folder: item.folder,
+              size: file.size,
+              lastModified: file.lastModified
+            });
+          } catch (entryErr) {
+            console.warn(`[LocalStorageService] Skipped unreadable entry "${item.relPath}":`, entryErr);
+          }
+        }
+      };
+
+      const workers = Array.from({ length: Math.min(CONCURRENCY, Math.max(1, fileHandles.length)) }, () => worker());
+      await Promise.all(workers);
+
+      this._notesTreeCache = { folders: folderSet, notes: notesMap };
+      return this._snapshotNotesTreeCache();
     }
 
-    async listNotes() {
-      const { notes } = await this.listNotesTree();
+    async listNotes(options = {}) {
+      const { notes } = await this.listNotesTree(options);
       return notes;
     }
 
@@ -936,7 +1088,8 @@
       await this._enqueueWrite(async () => {
         await this._resolveNotesDir(safe, { create: true });
       });
-      this.bus.emit('notes:updated', { folder: safe });
+      this._cacheAddFolderAncestors(safe);
+      this.bus.emit('notes:updated', { action: 'create-folder', folder: safe });
       return safe;
     }
 
@@ -951,7 +1104,8 @@
         const parentDir = await this._resolveNotesDir(parentPath, { create: false });
         await parentDir.removeEntry(folderName, { recursive: true });
       });
-      this.bus.emit('notes:updated', { deletedFolder: safe });
+      this._cacheDeleteFolderSubtree(safe);
+      this.bus.emit('notes:updated', { action: 'delete-folder', deletedFolder: safe });
     }
 
     async readNote(notePath) {
@@ -966,19 +1120,37 @@
     async writeNote(notePath, content) {
       if (!this.isConnected()) throw new Error('Workspace not connected.');
       const { folder, name, path: safePath } = this._splitNotePath(notePath);
+      const payload = String(content ?? '');
       return this._enqueueWrite(async () => {
         this.bus.emit('storage:saving', { reason: 'note', timestamp: Date.now() });
         try {
           const dir = await this._resolveNotesDir(folder, { create: true });
           const handle = await dir.getFileHandle(name, { create: true });
           const writable = await handle.createWritable();
-          await writable.write(String(content ?? ''));
+          await writable.write(payload);
           await writable.close();
+
+          let size = typeof Blob !== 'undefined' ? new Blob([payload]).size : payload.length;
+          let lastModified = Date.now();
+          try {
+            const diskFile = await handle.getFile();
+            if (diskFile && typeof diskFile.size === 'number') size = diskFile.size;
+            if (diskFile && typeof diskFile.lastModified === 'number') lastModified = diskFile.lastModified;
+          } catch (_) {}
+
+          this._cacheUpsertNote({ path: safePath, name, folder, size, lastModified });
+
           this.bus.emit('storage:saved', {
             timestamp: Date.now(),
             meta: { ...this._data.meta }
           });
-          this.bus.emit('notes:updated', { filename: safePath });
+          this.bus.emit('notes:updated', {
+            action: 'write',
+            filename: safePath,
+            path: safePath,
+            size,
+            lastModified
+          });
           return safePath;
         } catch (err) {
           this.bus.emit('storage:error', { error: err, context: safePath });
@@ -1025,7 +1197,14 @@
         const oldDir = await this._resolveNotesDir(oldParts.folder, { create: false });
         await oldDir.removeEntry(oldParts.name);
       });
-      this.bus.emit('notes:updated', { filename: newParts.path, movedFrom: oldParts.path });
+      this._cacheDeleteNote(oldParts.path);
+      this.bus.emit('notes:updated', {
+        action: 'rename',
+        filename: newParts.path,
+        path: newParts.path,
+        oldPath: oldParts.path,
+        movedFrom: oldParts.path
+      });
       return newParts.path;
     }
 
@@ -1043,7 +1222,8 @@
         const dir = await this._resolveNotesDir(folder, { create: false });
         await dir.removeEntry(name);
       });
-      this.bus.emit('notes:updated', { deleted: safePath });
+      this._cacheDeleteNote(safePath);
+      this.bus.emit('notes:updated', { action: 'delete', deleted: safePath, path: safePath });
     }
 
     // ------------------------------------------------------------------------
@@ -1288,7 +1468,7 @@
     }
 
     // ------------------------------------------------------------------------
-    // Binary Asset Persistence (assets/) & ObjectURL Lifecycle Management
+    // Binary Asset Persistence (assets/) & Ref-Counted ObjectURL Management
     // ------------------------------------------------------------------------
 
     _mimeToExt(mimeType) {
@@ -1298,104 +1478,198 @@
         'image/jpg': 'jpg',
         'image/gif': 'gif',
         'image/webp': 'webp',
-        'image/svg+xml': 'svg',
         'image/bmp': 'bmp'
       };
       return map[String(mimeType || '').toLowerCase()] || 'png';
     }
 
-    async _generateUniqueAssetName(mimeType) {
+    async _isSvgBlob(blob) {
+      const mime = String(blob?.type || '').toLowerCase();
+      if (mime.includes('svg')) return true;
+      try {
+        let head = '';
+        if (typeof blob.slice === 'function' && typeof blob.slice(0, 512).text === 'function') {
+          head = await blob.slice(0, 512).text();
+        } else if (typeof blob.text === 'function') {
+          head = (await blob.text()).slice(0, 512);
+        } else if (typeof blob.arrayBuffer === 'function') {
+          const buf = await blob.arrayBuffer();
+          head = new TextDecoder().decode(new Uint8Array(buf).slice(0, 512));
+        }
+        const trimmed = String(head || '').trim().toLowerCase();
+        if (trimmed.startsWith('<svg') || (trimmed.startsWith('<?xml') && trimmed.includes('<svg'))) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    _randomHex4() {
+      try {
+        if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+          const b = new Uint8Array(2);
+          crypto.getRandomValues(b);
+          return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+        }
+      } catch (_) {}
+      return Math.floor(Math.random() * 0xffff).toString(16).padStart(4, '0');
+    }
+
+    async _generateUniqueAssetName(mimeType, assetsRoot = null, shardByMonth = true) {
+      const root = assetsRoot || this.assetsHandle;
       const now = new Date();
       const pad = (n) => String(n).padStart(2, '0');
+      const monthDir = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
       const stamp =
         `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_` +
         `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
       const ext = this._mimeToExt(mimeType);
-      const base = `img_${stamp}`;
+      const targetDir = shardByMonth
+        ? await root.getDirectoryHandle(monthDir, { create: true })
+        : root;
 
-      let candidate = `${base}.${ext}`;
-      let counter = 1;
-      while (true) {
+      for (let attempt = 0; attempt < 24; attempt += 1) {
+        const suffix = this._randomHex4();
+        const fileName = `img_${stamp}_${suffix}.${ext}`;
         try {
-          await this.assetsHandle.getFileHandle(candidate);
-          candidate = `${base}_${counter}.${ext}`;
-          counter += 1;
+          await targetDir.getFileHandle(fileName);
         } catch (err) {
           if (err.name === 'NotFoundError') {
-            return candidate;
+            return {
+              dir: targetDir,
+              fileName,
+              relPath: shardByMonth ? `assets/${monthDir}/${fileName}` : `assets/${fileName}`
+            };
           }
           throw err;
         }
       }
+      const fallbackName = `img_${stamp}_${Date.now().toString(36).slice(-4)}.${ext}`;
+      return {
+        dir: targetDir,
+        fileName: fallbackName,
+        relPath: shardByMonth ? `assets/${monthDir}/${fallbackName}` : `assets/${fallbackName}`
+      };
+    }
+
+    _normalizeAssetRelPath(relativePath) {
+      const raw = String(relativePath || '').trim().replace(/\\/g, '/');
+      // Strip leading ./ or ../ segments ONLY before a leading assets/ prefix
+      const clean = raw.replace(/^(?:\.\.?\/)+(?=assets\/)/, '');
+      if (!clean.startsWith('assets/')) return null;
+      const subpath = clean.slice('assets/'.length);
+      if (!subpath || subpath.includes('..') || subpath.startsWith('/')) return null;
+      const parts = subpath.split('/').filter(Boolean);
+      if (parts.length === 0 || parts.some((p) => p === '.' || p === '..')) return null;
+      return `assets/${parts.join('/')}`;
+    }
+
+    async _resolveAssetHandle(relativePath) {
+      if (!this.isConnected()) return null;
+      const clean = this._normalizeAssetRelPath(relativePath);
+      if (!clean) return null;
+      const parts = clean.slice('assets/'.length).split('/').filter(Boolean);
+      let dir = this.assetsHandle;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        dir = await dir.getDirectoryHandle(parts[i]);
+      }
+      const fileHandle = await dir.getFileHandle(parts[parts.length - 1]);
+      return { clean, dir, fileName: parts[parts.length - 1], fileHandle };
     }
 
     /**
-     * Save a pasted image blob into assets/ and return a strict POSIX relative path.
-     * @param {Blob} blob
-     * @param {string} [explicitFilename]
-     * @returns {Promise<string>} POSIX relative path, e.g. "assets/img_20261209_115000.png"
+     * Save a pasted image blob into assets/ (monthly sharded by default) and return a strict POSIX relative path.
+     * Supports both legacy string explicitFilename and options object { explicitFilename, shardByMonth }.
      */
-    async saveAsset(blob, explicitFilename = '') {
+    async saveAsset(blob, explicitFilenameOrOptions = '') {
       if (!this.isConnected()) throw new Error('Workspace not connected.');
       if (!(blob instanceof Blob)) throw new Error('Expected a binary Blob for asset.');
+      if (await this._isSvgBlob(blob)) {
+        throw new Error('SVG images are blocked for security reasons.');
+      }
 
-      const filename = explicitFilename
-        ? explicitFilename.replace(/[\\/]+/g, '-').replace(/^\.+/, '')
-        : await this._generateUniqueAssetName(blob.type);
+      const opts = typeof explicitFilenameOrOptions === 'string'
+        ? { explicitFilename: explicitFilenameOrOptions, shardByMonth: !explicitFilenameOrOptions }
+        : {
+          explicitFilename: String(explicitFilenameOrOptions?.explicitFilename || ''),
+          shardByMonth: explicitFilenameOrOptions?.shardByMonth !== false
+        };
 
-      await this._enqueueWrite(async () => {
-        this.bus.emit('storage:saving', { reason: 'asset', timestamp: Date.now() });
+      const assetsRoot = this.assetsHandle;
+
+      return this._enqueueAssetWrite(async () => {
+        if (this._activeWrites === 0) {
+          this.bus.emit('storage:saving', { reason: 'asset', timestamp: Date.now() });
+        }
+        let targetRelPath = 'assets/';
         try {
-          const handle = await this.assetsHandle.getFileHandle(filename, { create: true });
+          let targetDir = assetsRoot;
+          let targetFileName = '';
+
+          if (opts.explicitFilename) {
+            const safeParts = opts.explicitFilename
+              .replace(/\\/g, '/')
+              .split('/')
+              .map((s) => this._sanitizeSegment(s))
+              .filter(Boolean);
+            if (safeParts.length === 0) throw new Error('Invalid explicit asset filename.');
+            if (safeParts[0].toLowerCase() === 'assets') safeParts.shift();
+            targetFileName = safeParts.pop();
+            if (/\.svg$/i.test(targetFileName)) {
+              throw new Error('SVG images are blocked for security reasons.');
+            }
+            for (const sub of safeParts) {
+              targetDir = await targetDir.getDirectoryHandle(sub, { create: true });
+            }
+            targetRelPath = safeParts.length > 0
+              ? `assets/${safeParts.join('/')}/${targetFileName}`
+              : `assets/${targetFileName}`;
+          } else {
+            const generated = await this._generateUniqueAssetName(blob.type, assetsRoot, opts.shardByMonth);
+            targetDir = generated.dir;
+            targetFileName = generated.fileName;
+            targetRelPath = generated.relPath;
+          }
+
+          const handle = await targetDir.getFileHandle(targetFileName, { create: true });
           const writable = await handle.createWritable();
           await writable.write(blob);
           await writable.close();
-          this.bus.emit('storage:saved', {
-            timestamp: Date.now(),
-            meta: { ...this._data.meta }
-          });
+
+          if (this._activeWrites === 0) {
+            this.bus.emit('storage:saved', {
+              timestamp: Date.now(),
+              meta: { ...this._data.meta }
+            });
+          }
+          return targetRelPath;
         } catch (err) {
-          this.bus.emit('storage:error', { error: err, context: `assets/${filename}` });
+          this.bus.emit('storage:error', { error: err, context: targetRelPath });
           throw err;
         }
       });
-
-      // Strictly POSIX relative path for cross-OS portability
-      return `assets/${filename}`;
     }
 
     /**
-     * Resolve a POSIX relative asset path (e.g. "assets/img_20261209_115000.png")
-     * to an in-memory ObjectURL via FileHandle. Cached per active note until revoked.
+     * Acquire a ref-counted ObjectURL for a POSIX relative asset path (flat assets/ or sharded assets/YYYY-MM/).
      */
-    async resolveAssetUrl(relativePath) {
+    async acquireAssetUrl(relativePath) {
       if (!this.isConnected()) return null;
-      const clean = String(relativePath || '')
-        .trim()
-        .replace(/^\.\//, '')
-        .replace(/\\/g, '/');
+      const clean = this._normalizeAssetRelPath(relativePath);
+      if (!clean) return null;
 
-      if (!clean.startsWith('assets/') || clean.includes('..')) {
-        return null;
+      const cached = this._assetUrlCache.get(clean);
+      if (cached) {
+        cached.refCount += 1;
+        return cached.url;
       }
-
-      if (this._assetUrlCache.has(clean)) {
-        return this._assetUrlCache.get(clean);
-      }
-
-      const relSubpath = clean.slice('assets/'.length);
-      if (!relSubpath) return null;
 
       try {
-        const parts = relSubpath.split('/').filter(Boolean);
-        let dir = this.assetsHandle;
-        for (let i = 0; i < parts.length - 1; i += 1) {
-          dir = await dir.getDirectoryHandle(parts[i]);
-        }
-        const fileHandle = await dir.getFileHandle(parts[parts.length - 1]);
-        const file = await fileHandle.getFile();
+        const resolved = await this._resolveAssetHandle(clean);
+        if (!resolved) return null;
+        const file = await resolved.fileHandle.getFile();
         const objectUrl = URL.createObjectURL(file);
-        this._assetUrlCache.set(clean, objectUrl);
+        this._assetUrlCache.set(clean, { url: objectUrl, refCount: 1 });
         return objectUrl;
       } catch (_) {
         return null;
@@ -1403,15 +1677,112 @@
     }
 
     /**
+     * Decrement refCount for a single cached asset and revoke its ObjectURL when refCount reaches 0.
+     */
+    releaseAssetUrl(relativePath) {
+      const clean = this._normalizeAssetRelPath(relativePath);
+      if (!clean) return;
+      const cached = this._assetUrlCache.get(clean);
+      if (!cached) return;
+      cached.refCount -= 1;
+      if (cached.refCount <= 0) {
+        try {
+          URL.revokeObjectURL(cached.url);
+        } catch (_) {}
+        this._assetUrlCache.delete(clean);
+      }
+    }
+
+    /**
+     * Backward-compatible alias for acquiring a cached ObjectURL.
+     */
+    async resolveAssetUrl(relativePath) {
+      return this.acquireAssetUrl(relativePath);
+    }
+
+    /**
      * Revoke all cached ObjectURLs to prevent memory leaks when switching notes or workspaces.
      */
     revokeAssetUrls() {
-      for (const url of this._assetUrlCache.values()) {
+      for (const entry of this._assetUrlCache.values()) {
         try {
-          URL.revokeObjectURL(url);
+          URL.revokeObjectURL(entry.url);
         } catch (_) {}
       }
       this._assetUrlCache.clear();
+    }
+
+    async readAssetBlob(relativePath) {
+      try {
+        const resolved = await this._resolveAssetHandle(relativePath);
+        if (!resolved) return null;
+        return await resolved.fileHandle.getFile();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async assetExists(relativePath) {
+      try {
+        const resolved = await this._resolveAssetHandle(relativePath);
+        return Boolean(resolved && resolved.fileHandle);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async listAssetsRecursive() {
+      if (!this.isConnected()) return [];
+      const assets = [];
+      const walk = async (dirHandle, prefix) => {
+        try {
+          for await (const [name, handle] of dirHandle.entries()) {
+            if (name.startsWith('.')) continue;
+            const relPath = prefix ? `${prefix}/${name}` : `assets/${name}`;
+            try {
+              if (handle.kind === 'directory') {
+                await walk(handle, relPath);
+              } else if (handle.kind === 'file') {
+                const file = await handle.getFile();
+                assets.push({
+                  path: relPath,
+                  size: file.size || 0,
+                  lastModified: file.lastModified || 0
+                });
+              }
+            } catch (entryErr) {
+              console.warn(`[LocalStorageService] Skipped unreadable asset "${relPath}":`, entryErr);
+            }
+          }
+        } catch (dirErr) {
+          console.warn(`[LocalStorageService] Skipped unreadable asset dir "${prefix || 'assets/'}":`, dirErr);
+        }
+      };
+      await walk(this.assetsHandle, '');
+      assets.sort((a, b) => a.path.localeCompare(b.path));
+      return assets;
+    }
+
+    async deleteAsset(relativePath) {
+      if (!this.isConnected()) throw new Error('Workspace not connected.');
+      const clean = this._normalizeAssetRelPath(relativePath);
+      if (!clean) throw new Error(`Invalid asset path: ${relativePath}`);
+      const assetsRoot = this.assetsHandle;
+
+      return this._enqueueAssetWrite(async () => {
+        const parts = clean.slice('assets/'.length).split('/').filter(Boolean);
+        let dir = assetsRoot;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          dir = await dir.getDirectoryHandle(parts[i]);
+        }
+        const fileName = parts[parts.length - 1];
+        await dir.removeEntry(fileName);
+        const cached = this._assetUrlCache.get(clean);
+        if (cached) {
+          try { URL.revokeObjectURL(cached.url); } catch (_) {}
+          this._assetUrlCache.delete(clean);
+        }
+      });
     }
 
     // ------------------------------------------------------------------------
