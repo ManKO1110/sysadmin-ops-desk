@@ -35,7 +35,7 @@ This is the single source of truth for both collaborators and Cloud Agents—com
 | `tests/smoke-test.js` | Zero-dependency Node regression test suite (16 automated checks, including shell DOM contracts, version sync, centered topbar, modal backdrop guard, offline CSS integrity, Notes blank-line/paste/Cron-glob Markdown fidelity, and SyntaxHighlighter lossless/XSS-safe invariants). |
 | `AGENTS.md` | Root agent bootstrap instructions automatically loaded by Local & Cloud Agents to read project rules and `docs/CONVERSATION_CONTEXT.md`. |
 | `.agent/rules/project-rules.md` | Always-on workspace rules enforced automatically on every agent turn. |
-| `docs/designs/` | Design documents (`liquid-glass-ui.md`, `snippets-module.md`, `v1.0.5-ux-enhancements.md`). |
+| `docs/designs/` | Design documents (`liquid-glass-ui.md`, `snippets-module.md`, `v1.0.5-ux-enhancements.md`, `onenote-rich-notes.md`). |
 
 ---
 
