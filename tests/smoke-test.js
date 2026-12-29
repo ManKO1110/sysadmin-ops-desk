@@ -128,7 +128,7 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.9',
+    version: '1.0.10',
     activeModuleId: 'notes',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
@@ -576,7 +576,7 @@ async function runTests() {
     for (const mod of ['notes-schema.js', 'notes-codec.js', 'notes-islands.js', 'notes-media.js', 'notes-editor.js']) {
       assert.ok(html.includes(`src="js/${mod}"`), `Missing js/${mod} script tag in index.html`);
     }
-    for (const token of ['--note-fg-red', '--note-fg-blue', '--note-bg-yellow', '--note-bg-green', '--notes-sidebar-width']) {
+    for (const token of ['--note-fg-red', '--note-fg-blue', '--note-bg-yellow', '--note-bg-green', '--notes-sidebar-width', '--topbar-height: 44px', '.view-header-compact']) {
       assert.ok(css.includes(token), `Missing ${token} in style.css`);
     }
   });

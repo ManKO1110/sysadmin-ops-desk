@@ -632,11 +632,7 @@ spec:
 
     renderShell() {
       this._container.innerHTML = `
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">Ops Utilities</h1>
-            <p class="view-subtitle">100% offline SysAdmin calculators &amp; validators — CIDR, Cron, Strong Passwords, and YAML Lint</p>
-          </div>
+        <div class="view-header view-header-compact">
           <div class="segmented-toggle" role="tablist" aria-label="Utility tools">
             <button type="button" class="segmented-btn" data-util-tab="cidr">CIDR / Subnet</button>
             <button type="button" class="segmented-btn" data-util-tab="cron">Cron Parser</button>

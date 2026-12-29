@@ -53,18 +53,14 @@
     renderShell() {
       const { kernel } = this._ctx;
       this._container.innerHTML = `
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">Operations Kanban</h1>
-            <p class="view-subtitle">Track incidents, maintenance windows, and infrastructure changes</p>
-          </div>
+        <div class="view-header view-header-compact">
           <div class="toolbar">
             <input id="tasks-search" class="input" style="width:210px" type="search" placeholder="Filter title or hostname..." value="${kernel.escapeHtml(this._filters.search)}">
             <select id="tasks-priority-filter" class="select" style="width:130px">
               <option value="ALL">All Priorities</option>
               ${PRIORITIES.map((p) => `<option value="${p}" ${this._filters.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
             </select>
-            <button id="tasks-add-btn" class="btn btn-primary" type="button">+ New Task</button>
+            <button id="tasks-add-btn" class="btn btn-primary btn-sm" type="button">+ New Task</button>
           </div>
         </div>
         <div id="kanban-board" class="kanban-board"></div>

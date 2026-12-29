@@ -88,7 +88,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.9',
+          appVersion: this.kernel ? this.kernel.version : '1.0.10',
           workspaceId: this._generateWorkspaceId(),
           createdAt: now,
           updatedAt: now,
@@ -157,7 +157,7 @@
           ...rawMeta,
           workspaceId: existingWsId,
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.9'
+          appVersion: this.kernel ? this.kernel.version : '1.0.10'
         },
         settings: {
           ...defaults.settings,

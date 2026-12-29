@@ -123,11 +123,7 @@
       const environments = storage.getEnvironments();
 
       this._container.innerHTML = `
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">IT Asset &amp; Host Inventory</h1>
-            <p class="view-subtitle">Click any row to edit &bull; Select multiple hosts for bulk edit &bull; Custom environments, tags, SSH launch &amp; CSV export</p>
-          </div>
+        <div class="view-header view-header-compact">
           <div class="toolbar">
             <input id="inv-search" class="input" style="width:230px" type="search" placeholder="Search host, IP, OS, #tag..." value="${kernel.escapeHtml(this._filters.search)}">
             <select id="inv-env-filter" class="select" style="width:135px">
@@ -139,8 +135,8 @@
               <input id="inv-expiring-toggle" type="checkbox" ${this._filters.expiringOnly ? 'checked' : ''}>
               <span>Expiring &le;${warnDays}d</span>
             </label>
-            <button id="inv-export-csv" class="btn btn-secondary" type="button">Export CSV</button>
-            <button id="inv-add-btn" class="btn btn-primary" type="button">+ Add Host</button>
+            <button id="inv-export-csv" class="btn btn-secondary btn-sm" type="button">Export CSV</button>
+            <button id="inv-add-btn" class="btn btn-primary btn-sm" type="button">+ Add Host</button>
           </div>
         </div>
         <div id="inv-bulk-bar" class="inv-bulk-bar hidden">

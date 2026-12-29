@@ -54,18 +54,14 @@
     renderShell() {
       const { kernel } = this._ctx;
       this._container.innerHTML = `
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">Snippets &amp; Commands</h1>
-            <p class="view-subtitle">Stored in <code>snippets/*.md</code> with frontmatter &bull; Filter by tag or language &bull; Verbatim one-click copy</p>
-          </div>
+        <div class="view-header view-header-compact">
           <div class="toolbar">
             <input id="snp-search" class="input" style="width:240px" type="search" placeholder="Search title, code, #tag..." value="${kernel.escapeHtml(this._filters.search)}">
             <select id="snp-lang-filter" class="select" style="width:145px">
               <option value="ALL">All Languages</option>
               ${LANGUAGES.map((l) => `<option value="${l}" ${this._filters.language === l ? 'selected' : ''}>${l}</option>`).join('')}
             </select>
-            <button id="snp-add-btn" class="btn btn-primary" type="button">+ New Snippet</button>
+            <button id="snp-add-btn" class="btn btn-primary btn-sm" type="button">+ New Snippet</button>
           </div>
         </div>
 

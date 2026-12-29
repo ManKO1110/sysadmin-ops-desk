@@ -99,12 +99,8 @@
 
       container.innerHTML = `
         <div class="view-header">
-          <div>
-            <h1 class="view-title">Operations Overview</h1>
-            <p class="view-subtitle">
-              Workspace: <span class="mono">${kernel.escapeHtml(storage.getWorkspaceName())}</span>
-              &bull; ${inventory.length} hosts &bull; ${tasks.length} tasks &bull; ${notes.length} notes
-            </p>
+          <div class="view-meta">
+            <span>${inventory.length} hosts &bull; ${tasks.length} tasks &bull; ${notes.length} notes</span>
           </div>
           <div class="toolbar">
             <button id="dash-new-task" class="btn btn-secondary btn-sm" type="button">+ New Task</button>

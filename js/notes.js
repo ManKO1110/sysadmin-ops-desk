@@ -172,31 +172,22 @@
 
       const savedWidth = this._getSavedSidebarWidth();
       this._container.innerHTML = `
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">Notes &amp; Runbooks</h1>
-            <p class="view-subtitle">OneNote-style rich editor backed by portable <code>notes/**/*.md</code> &bull; <code>/</code> commands &bull; <code>Ctrl+P</code> quick search &bull; <code>Ctrl+V</code> screenshots</p>
-          </div>
-          <div class="toolbar">
-            <button id="notes-quick-open-btn" class="btn btn-secondary" type="button" title="Quick Open &amp; Full-Text Search (Ctrl+P)">Search (Ctrl+P)</button>
-            <button id="notes-clean-assets-btn" class="btn btn-secondary" type="button" title="Scan and remove unused image files from assets/">Clean Assets</button>
-            <button id="notes-new-folder-btn" class="btn btn-secondary" type="button">+ New Folder</button>
-            <button id="notes-new-btn" class="btn btn-primary" type="button">+ New Page</button>
-          </div>
-        </div>
-
         <div class="notes-layout" id="notes-layout" style="--notes-sidebar-width: ${savedWidth}px">
           <aside class="notes-sidebar">
             <div class="notes-sidebar-header">
-              <input id="notes-search" class="input" type="search" placeholder="Search titles &amp; content..." value="${kernel.escapeHtml(this._searchQuery)}">
+              <div class="notes-sidebar-search-row">
+                <input id="notes-search" class="input" type="search" placeholder="Search titles &amp; content..." value="${kernel.escapeHtml(this._searchQuery)}">
+                <button id="notes-quick-open-btn" class="btn btn-xs mono" type="button" title="Quick Open &amp; Full-Text Search (Ctrl+P)">Ctrl+P</button>
+              </div>
               <div class="notes-sidebar-actions">
-                <button id="notes-side-new-page" class="btn btn-xs" type="button" style="flex:1">+ Page</button>
-                <button id="notes-side-new-folder" class="btn btn-xs" type="button" style="flex:1">+ Folder</button>
+                <button id="notes-new-btn" class="btn btn-primary btn-xs" type="button" style="flex:1">+ Page</button>
+                <button id="notes-new-folder-btn" class="btn btn-xs" type="button" style="flex:1">+ Folder</button>
               </div>
               <div class="notes-sidebar-tools">
-                <button id="notes-collapse-all" class="btn btn-xs" type="button" title="Collapse all folders">Collapse All</button>
+                <button id="notes-collapse-all" class="btn btn-xs" type="button" title="Collapse all folders">Collapse</button>
                 <button id="notes-reveal-active" class="btn btn-xs" type="button" title="Reveal active note in tree">Reveal</button>
                 <button id="notes-refresh-tree" class="btn btn-xs" type="button" title="Force rescan notes/ from disk">Refresh</button>
+                <button id="notes-clean-assets-btn" class="btn btn-xs" type="button" title="Scan and remove unused image files from assets/">Clean</button>
               </div>
             </div>
             <div id="notes-file-list" class="notes-file-list"></div>
@@ -280,8 +271,6 @@
       this._container.querySelector('#notes-clean-assets-btn').addEventListener('click', () => this.openCleanUnusedAssetsModal());
       this._container.querySelector('#notes-new-btn').addEventListener('click', () => this.promptNewNote());
       this._container.querySelector('#notes-new-folder-btn').addEventListener('click', () => this.promptNewFolder());
-      this._container.querySelector('#notes-side-new-page').addEventListener('click', () => this.promptNewNote());
-      this._container.querySelector('#notes-side-new-folder').addEventListener('click', () => this.promptNewFolder());
       this._container.querySelector('#notes-empty-new').addEventListener('click', () => this.promptNewNote());
       this._container.querySelector('#notes-move-btn').addEventListener('click', () => this.promptMoveNote());
       this._container.querySelector('#notes-rename-btn').addEventListener('click', () => this.promptRenameNote());
