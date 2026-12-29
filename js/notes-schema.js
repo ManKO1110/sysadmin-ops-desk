@@ -253,6 +253,11 @@
         return `<figure data-align="${safeAlign}">${inner}</figure>`;
       }
 
+      if (tag === 'ol') {
+        const start = clampIntAttr(rawAttrs.start, 2, 9999);
+        return start ? `<ol start="${start}">${inner}</ol>` : `<ol>${inner}</ol>`;
+      }
+
       if (tag === 'li') {
         const dc = String(rawAttrs['data-checked'] || '').toLowerCase();
         if (dc === 'true' || dc === 'false') {
@@ -383,6 +388,14 @@
         out.push(`<figure data-align="${safeAlign}">`);
         if (!selfClosing) stack.push({ tag: 'figure', emitClose: true });
         else out.push('</figure>');
+        continue;
+      }
+
+      if (tag === 'ol') {
+        const start = clampIntAttr(attrs.start, 2, 9999);
+        out.push(start ? `<ol start="${start}">` : '<ol>');
+        if (!selfClosing) stack.push({ tag: 'ol', emitClose: true });
+        else out.push('</ol>');
         continue;
       }
 

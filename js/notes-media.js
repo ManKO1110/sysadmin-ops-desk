@@ -810,6 +810,11 @@
       if (!figure || figure.classList.contains('is-uploading')) return;
       selectedFigure = figure;
       figure.classList.add('is-selected');
+      try {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) sel.removeAllRanges();
+        if (document.activeElement === editorRoot) editorRoot.blur();
+      } catch (_) {}
 
       const img = figure.querySelector('img[data-asset-src]');
       if (!img) return;
@@ -945,10 +950,20 @@
       if (!selectedFigure || lightboxEl) return;
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const active = document.activeElement;
-        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.getAttribute('contenteditable') === 'true')) {
+        if (
+          active &&
+          active !== editorRoot &&
+          (
+            active.tagName === 'INPUT' ||
+            active.tagName === 'TEXTAREA' ||
+            active.tagName === 'SELECT' ||
+            (active.classList && active.classList.contains('note-table-cell'))
+          )
+        ) {
           return;
         }
         e.preventDefault();
+        e.stopPropagation();
         const target = selectedFigure;
         deselectFigure();
         if (onRemoveFigure) onRemoveFigure(target);
@@ -960,7 +975,7 @@
     editorRoot.addEventListener('click', onClick);
     editorRoot.addEventListener('dblclick', onDblClick);
     document.addEventListener('mousedown', onDocClick);
-    document.addEventListener('keydown', onDocKeyDown);
+    document.addEventListener('keydown', onDocKeyDown, true);
 
     const hydrateCaptions = (root) => {
       (root || editorRoot).querySelectorAll('figure.note-image-island').forEach(syncCaptionEl);
@@ -972,10 +987,10 @@
       editorRoot.removeEventListener('click', onClick);
       editorRoot.removeEventListener('dblclick', onDblClick);
       document.removeEventListener('mousedown', onDocClick);
-      document.removeEventListener('keydown', onDocKeyDown);
+      document.removeEventListener('keydown', onDocKeyDown, true);
     };
 
-    return { selectFigure, deselectFigure, openLightbox, hydrateCaptions, destroy };
+    return { selectFigure, deselectFigure, getSelectedFigure: () => selectedFigure, openLightbox, hydrateCaptions, destroy };
   }
 
   window.NotesMedia = Object.freeze({

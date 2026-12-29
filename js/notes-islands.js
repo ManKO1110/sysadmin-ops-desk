@@ -286,21 +286,125 @@
     box.dataset.hydrated = 'true';
     box.innerHTML = '';
 
+    // Parse optional persisted column & overall table widths
+    const rawCols = (box.getAttribute('data-col-widths') || '').trim();
+    let colWidths = rawCols
+      ? rawCols.split(',').map((x) => parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 40 && n <= 1600)
+      : null;
+    if (colWidths && colWidths.length !== colCount) {
+      while (colWidths.length < colCount) colWidths.push(160);
+      colWidths = colWidths.slice(0, colCount);
+    }
+    const rawTw = parseInt(box.getAttribute('data-table-width') || '', 10);
+    let tableWidth = Number.isFinite(rawTw) && rawTw >= 200 && rawTw <= 3200 ? rawTw : null;
+
     const wrap = document.createElement('div');
     wrap.className = 'notion-table-wrap';
+    const scrollBox = document.createElement('div');
+    scrollBox.className = 'notion-table-scroll';
     const table = document.createElement('table');
     table.className = 'notion-table';
+    const colgroup = document.createElement('colgroup');
     const thead = document.createElement('thead');
     const tbody = document.createElement('tbody');
+    table.appendChild(colgroup);
     table.appendChild(thead);
     table.appendChild(tbody);
-    wrap.appendChild(table);
+    scrollBox.appendChild(table);
+    wrap.appendChild(scrollBox);
+
+    const syncWidthAttrs = () => {
+      if (Array.isArray(colWidths) && colWidths.length > 0) {
+        box.setAttribute('data-col-widths', colWidths.map((n) => Math.round(n)).join(','));
+      } else {
+        box.removeAttribute('data-col-widths');
+      }
+      if (Number.isFinite(tableWidth) && tableWidth >= 200) {
+        box.setAttribute('data-table-width', String(Math.round(tableWidth)));
+      } else {
+        box.removeAttribute('data-table-width');
+      }
+    };
+
+    const applyWidths = () => {
+      const currentCols = thead.querySelector('tr')?.children.length || colCount;
+      colgroup.innerHTML = '';
+      for (let c = 0; c < currentCols; c += 1) {
+        const col = document.createElement('col');
+        if (Array.isArray(colWidths) && Number.isFinite(colWidths[c]) && colWidths[c] >= 40) {
+          col.style.width = `${Math.round(colWidths[c])}px`;
+        }
+        colgroup.appendChild(col);
+      }
+      if (Number.isFinite(tableWidth) && tableWidth >= 200) {
+        table.style.width = `${Math.round(tableWidth)}px`;
+        table.classList.add('has-custom-width');
+      } else if (Array.isArray(colWidths) && colWidths.length > 0) {
+        const total = colWidths.reduce((s, n) => s + n, 0);
+        table.style.width = `${Math.max(260, Math.round(total))}px`;
+        table.classList.add('has-custom-width');
+      } else {
+        table.style.width = '';
+        table.classList.remove('has-custom-width');
+      }
+      syncWidthAttrs();
+    };
 
     const syncJson = () => {
       const currentRows = Array.from(table.querySelectorAll('tr')).map((tr) =>
-        Array.from(tr.querySelectorAll('th, td')).map((cell) => (cell.textContent || '').replace(/\u00A0/g, ' ').trim())
+        Array.from(tr.querySelectorAll('th, td')).map((cell) => {
+          const clone = cell.cloneNode(true);
+          clone.querySelectorAll('.note-col-resizer').forEach((el) => el.remove());
+          return (clone.textContent || '').replace(/\u00A0/g, ' ').trim();
+        })
       );
       box.setAttribute('data-table-json', JSON.stringify(currentRows));
+    };
+
+    const attachColResizer = (thEl) => {
+      const old = thEl.querySelector('.note-col-resizer');
+      if (old) old.remove();
+      const handle = document.createElement('span');
+      handle.className = 'note-col-resizer';
+      handle.setAttribute('contenteditable', 'false');
+      handle.title = 'Drag to adjust column width';
+      handle.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+      handle.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        handle.setPointerCapture(e.pointerId);
+        const ths = Array.from(thead.querySelectorAll('th'));
+        const colIdx = ths.indexOf(thEl);
+        if (colIdx < 0) return;
+
+        // Snapshot current rendered widths if table is still auto-sized
+        if (!Array.isArray(colWidths) || colWidths.length !== ths.length) {
+          colWidths = ths.map((el) => Math.max(60, Math.round(el.getBoundingClientRect().width || 140)));
+        }
+        const startX = e.clientX;
+        const startColW = colWidths[colIdx];
+        const startTotalW = colWidths.reduce((s, n) => s + n, 0);
+
+        const onMove = (ev) => {
+          const delta = ev.clientX - startX;
+          const nextColW = Math.max(60, Math.min(1200, Math.round(startColW + delta)));
+          colWidths[colIdx] = nextColW;
+          tableWidth = Math.max(260, Math.min(3200, Math.round(startTotalW + (nextColW - startColW))));
+          applyWidths();
+        };
+        const onUp = (ev) => {
+          try { handle.releasePointerCapture(ev.pointerId); } catch (_) {}
+          handle.removeEventListener('pointermove', onMove);
+          handle.removeEventListener('pointerup', onUp);
+          handle.removeEventListener('pointercancel', onUp);
+          syncWidthAttrs();
+          if (callbacks.onChange) callbacks.onChange(true);
+        };
+        handle.addEventListener('pointermove', onMove);
+        handle.addEventListener('pointerup', onUp);
+        handle.addEventListener('pointercancel', onUp);
+      });
+      thEl.appendChild(handle);
     };
 
     const makeCell = (tag, val) => {
@@ -372,6 +476,7 @@
         }
       });
 
+      if (tag === 'th') attachColResizer(cell);
       return cell;
     };
 
@@ -399,6 +504,11 @@
       const nextNum = (headRow?.children.length || 0) + 1;
       if (headRow) headRow.appendChild(makeCell('th', `Col ${nextNum}`));
       tbody.querySelectorAll('tr').forEach((tr) => tr.appendChild(makeCell('td', '')));
+      if (Array.isArray(colWidths)) {
+        colWidths.push(150);
+        if (Number.isFinite(tableWidth)) tableWidth = Math.min(3200, tableWidth + 150);
+      }
+      applyWidths();
       syncJson();
       if (callbacks.onChange) callbacks.onChange(true);
     };
@@ -419,10 +529,58 @@
         tbody.querySelectorAll('tr').forEach((tr) => {
           if (tr.lastElementChild) tr.lastElementChild.remove();
         });
+        if (Array.isArray(colWidths) && colWidths.length > 1) {
+          const removed = colWidths.pop();
+          if (Number.isFinite(tableWidth)) tableWidth = Math.max(260, tableWidth - removed);
+        }
+        applyWidths();
         syncJson();
         if (callbacks.onChange) callbacks.onChange(true);
       }
     };
+
+    const resetWidths = () => {
+      colWidths = null;
+      tableWidth = null;
+      applyWidths();
+      if (callbacks.onChange) callbacks.onChange(true);
+    };
+
+    // Overall table right-edge drag resizer
+    const tableResizer = document.createElement('div');
+    tableResizer.className = 'note-table-resizer';
+    tableResizer.title = 'Drag to adjust overall table width';
+    tableResizer.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      tableResizer.setPointerCapture(e.pointerId);
+      const ths = Array.from(thead.querySelectorAll('th'));
+      const baseCols = (Array.isArray(colWidths) && colWidths.length === ths.length)
+        ? colWidths.slice()
+        : ths.map((el) => Math.max(60, Math.round(el.getBoundingClientRect().width || 140)));
+      const startTotal = Math.max(260, baseCols.reduce((s, n) => s + n, 0));
+      const startX = e.clientX;
+
+      const onMove = (ev) => {
+        const nextTotal = Math.max(260, Math.min(2400, Math.round(startTotal + (ev.clientX - startX))));
+        const scale = nextTotal / startTotal;
+        colWidths = baseCols.map((w) => Math.max(60, Math.round(w * scale)));
+        tableWidth = nextTotal;
+        applyWidths();
+      };
+      const onUp = (ev) => {
+        try { tableResizer.releasePointerCapture(ev.pointerId); } catch (_) {}
+        tableResizer.removeEventListener('pointermove', onMove);
+        tableResizer.removeEventListener('pointerup', onUp);
+        tableResizer.removeEventListener('pointercancel', onUp);
+        syncWidthAttrs();
+        if (callbacks.onChange) callbacks.onChange(true);
+      };
+      tableResizer.addEventListener('pointermove', onMove);
+      tableResizer.addEventListener('pointerup', onUp);
+      tableResizer.addEventListener('pointercancel', onUp);
+    });
+    wrap.appendChild(tableResizer);
 
     const controls = document.createElement('div');
     controls.className = 'notion-table-controls';
@@ -431,12 +589,14 @@
       <button type="button" class="btn btn-xs" data-t-add-col>+ Col</button>
       <button type="button" class="btn btn-xs" data-t-del-row>- Row</button>
       <button type="button" class="btn btn-xs" data-t-del-col>- Col</button>
+      <button type="button" class="btn btn-xs" data-t-reset-w title="Reset column and table widths to auto">Reset Width</button>
       <button type="button" class="btn btn-xs btn-danger" data-t-remove style="margin-left:auto">Remove Table</button>
     `;
     controls.querySelector('[data-t-add-row]').addEventListener('click', (e) => { e.stopPropagation(); addRow(); });
     controls.querySelector('[data-t-add-col]').addEventListener('click', (e) => { e.stopPropagation(); addCol(); });
     controls.querySelector('[data-t-del-row]').addEventListener('click', (e) => { e.stopPropagation(); delRow(); });
     controls.querySelector('[data-t-del-col]').addEventListener('click', (e) => { e.stopPropagation(); delCol(); });
+    controls.querySelector('[data-t-reset-w]').addEventListener('click', (e) => { e.stopPropagation(); resetWidths(); });
     controls.querySelector('[data-t-remove]').addEventListener('click', (e) => {
       e.stopPropagation();
       if (callbacks.onRemoveIsland) callbacks.onRemoveIsland(box);
@@ -445,24 +605,31 @@
 
     wrap.appendChild(controls);
     box.appendChild(wrap);
+    applyWidths();
     syncJson();
     return box;
   }
 
-  function createTableIsland({ rows } = {}, callbacks = {}) {
+  function createTableIsland({ rows, colWidths, tableWidth } = {}, callbacks = {}) {
     const box = document.createElement('div');
     const safeRows = Array.isArray(rows) && rows.length > 0 ? rows : [['Column 1', 'Column 2'], ['', '']];
     box.setAttribute('data-table-json', JSON.stringify(safeRows));
+    if (Array.isArray(colWidths) && colWidths.length > 0) {
+      box.setAttribute('data-col-widths', colWidths.map((n) => Math.round(n)).join(','));
+    }
+    if (Number.isFinite(Number(tableWidth)) && Number(tableWidth) >= 200) {
+      box.setAttribute('data-table-width', String(Math.round(Number(tableWidth))));
+    }
     return hydrateTableIsland(box, callbacks);
   }
 
   /**
-   * Ensure every checklist <li> has a clickable non-editable checkbox marker span
+   * Ensure every checklist <li> (including nested checklists) has a clickable non-editable checkbox marker span
    * without using <input type="checkbox"> (avoids caret traps & innerHTML loss).
    */
   function hydrateChecklists(editorRoot, callbacks = {}) {
     if (!editorRoot) return;
-    editorRoot.querySelectorAll('ul.note-checklist > li').forEach((li) => {
+    editorRoot.querySelectorAll('ul.note-checklist li').forEach((li) => {
       if (!li.hasAttribute('data-checked')) {
         li.setAttribute('data-checked', 'false');
       }
@@ -550,10 +717,20 @@
         const tbl = live.querySelector('table');
         if (tbl) {
           const rows = Array.from(tbl.querySelectorAll('tr')).map((tr) =>
-            Array.from(tr.querySelectorAll('th, td')).map((cell) => (cell.textContent || '').replace(/\u00A0/g, ' ').trim())
+            Array.from(tr.querySelectorAll('th, td')).map((cell) => {
+              const cc = cell.cloneNode(true);
+              cc.querySelectorAll('.note-col-resizer').forEach((el) => el.remove());
+              return (cc.textContent || '').replace(/\u00A0/g, ' ').trim();
+            })
           );
           cEl.setAttribute('data-table-json', JSON.stringify(rows));
         }
+        const cw = live.getAttribute('data-col-widths');
+        if (cw) cEl.setAttribute('data-col-widths', cw);
+        else cEl.removeAttribute('data-col-widths');
+        const tw = live.getAttribute('data-table-width');
+        if (tw) cEl.setAttribute('data-table-width', tw);
+        else cEl.removeAttribute('data-table-width');
       }
       cEl.removeAttribute('data-hydrated');
       cEl.innerHTML = '';

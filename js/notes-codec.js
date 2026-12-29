@@ -168,9 +168,169 @@
     return `<div class="note-island note-code-island" contenteditable="false" data-lang="${escapeHtml(safeLang)}" data-code="${escapeHtml(code || '')}"></div>`;
   }
 
-  function buildTableIslandHtml(rows) {
+  function parseTableWidthsComment(trimmedLine) {
+    const m = String(trimmedLine || '').match(/^<!--\s*table-widths\s*:\s*([^>]+?)\s*-->$/i);
+    if (!m) return null;
+    const body = m[1];
+    let colWidths = null;
+    let tableWidth = null;
+    const parts = body.split(';').map((s) => s.trim()).filter(Boolean);
+    for (const part of parts) {
+      const tw = part.match(/^table-w\s*[:=]\s*(\d+)$/i);
+      if (tw) {
+        const n = parseInt(tw[1], 10);
+        if (Number.isFinite(n) && n >= 200 && n <= 3200) tableWidth = n;
+        continue;
+      }
+      const nums = part.split(',').map((x) => parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 40 && n <= 1600);
+      if (nums.length > 0) colWidths = nums;
+    }
+    if (!colWidths && !tableWidth) return null;
+    return { colWidths, tableWidth };
+  }
+
+  function formatTableWidthsComment(colWidths, tableWidth) {
+    const segs = [];
+    if (Array.isArray(colWidths) && colWidths.length > 0) {
+      const valid = colWidths.map((n) => Math.round(Number(n))).filter((n) => Number.isFinite(n) && n >= 40 && n <= 1600);
+      if (valid.length > 0) segs.push(valid.join(','));
+    }
+    const tw = Math.round(Number(tableWidth));
+    if (Number.isFinite(tw) && tw >= 200 && tw <= 3200) {
+      segs.push(`table-w: ${tw}`);
+    }
+    return segs.length > 0 ? `<!-- table-widths: ${segs.join('; ')} -->` : '';
+  }
+
+  function buildTableIslandHtml(rows, meta = null) {
     const safeRows = Array.isArray(rows) && rows.length > 0 ? rows : [['Column 1', 'Column 2'], ['', '']];
-    return `<div class="note-island note-table-island" contenteditable="false" data-table-json="${escapeHtml(JSON.stringify(safeRows))}"></div>`;
+    const attrs = [`data-table-json="${escapeHtml(JSON.stringify(safeRows))}"`];
+    if (meta && Array.isArray(meta.colWidths) && meta.colWidths.length > 0) {
+      const valid = meta.colWidths.map((n) => Math.round(Number(n))).filter((n) => Number.isFinite(n) && n >= 40 && n <= 1600);
+      if (valid.length > 0) attrs.push(`data-col-widths="${valid.join(',')}"`);
+    }
+    if (meta && Number.isFinite(Number(meta.tableWidth)) && Number(meta.tableWidth) >= 200) {
+      attrs.push(`data-table-width="${Math.min(3200, Math.round(Number(meta.tableWidth)))}"`);
+    }
+    return `<div class="note-island note-table-island" contenteditable="false" ${attrs.join(' ')}></div>`;
+  }
+
+  function parseListLineInfo(line) {
+    const raw = String(line || '');
+    let indent = 0;
+    let idx = 0;
+    while (idx < raw.length && (raw[idx] === ' ' || raw[idx] === '\t')) {
+      indent += raw[idx] === '\t' ? 2 : 1;
+      idx += 1;
+    }
+    const rest = raw.slice(idx);
+    const cm = rest.match(/^[-*+]\s+\[([ xX])\]\s*(.*)$/);
+    if (cm) {
+      return { kind: 'checklist', indent, checked: cm[1].toLowerCase() === 'x', text: cm[2], start: 1 };
+    }
+    const bm = rest.match(/^[-*+]\s+(.*)$/);
+    if (bm) {
+      return { kind: 'ul', indent, checked: false, text: bm[1], start: 1 };
+    }
+    const nm = rest.match(/^(\d+)\.\s+(.*)$/);
+    if (nm) {
+      const num = parseInt(nm[1], 10);
+      return { kind: 'ol', indent, checked: false, text: nm[2], start: Number.isFinite(num) && num >= 1 ? num : 1 };
+    }
+    return null;
+  }
+
+  function renderListTreeToHtml(listNode, escFn) {
+    const tag = listNode.kind === 'ol' ? 'ol' : 'ul';
+    const openAttrs = listNode.kind === 'checklist'
+      ? ' class="note-checklist"'
+      : (listNode.kind === 'ol' && listNode.start > 1 ? ` start="${listNode.start}"` : '');
+    const itemsHtml = (listNode.items || []).map((item) => {
+      const liAttr = listNode.kind === 'checklist' ? ` data-checked="${item.checked ? 'true' : 'false'}"` : '';
+      const textHtml = renderInlineHtml(item.text, escFn) || '<br>';
+      const childrenHtml = (item.children || []).map((ch) => renderListTreeToHtml(ch, escFn)).join('');
+      return `<li${liAttr}>${textHtml}${childrenHtml}</li>`;
+    }).join('');
+    return `<${tag}${openAttrs}>${itemsHtml}</${tag}>`;
+  }
+
+  function parseNestedListBlock(lines, startIdx, escFn) {
+    const first = parseListLineInfo(lines[startIdx]);
+    if (!first) return null;
+
+    const rootList = { kind: first.kind, start: first.start, indent: first.indent, items: [] };
+    const stack = [rootList];
+    let i = startIdx;
+
+    while (i < lines.length) {
+      const info = parseListLineInfo(lines[i]);
+      if (!info) break;
+
+      // Top-level switch between different list kinds ends the current list block
+      if (info.indent <= rootList.indent && info.kind !== rootList.kind) {
+        break;
+      }
+
+      // Pop back to matching or parent indent level
+      while (stack.length > 1 && info.indent < stack[stack.length - 1].indent) {
+        stack.pop();
+      }
+
+      let current = stack[stack.length - 1];
+      if (info.indent > current.indent) {
+        // Attach nested child list to the last <li> of current list (Notion-style)
+        if (current.items.length > 0) {
+          const parentItem = current.items[current.items.length - 1];
+          const childList = { kind: info.kind, start: info.start, indent: info.indent, items: [] };
+          parentItem.children.push(childList);
+          stack.push(childList);
+          current = childList;
+        }
+      } else if (info.kind !== current.kind) {
+        if (stack.length === 1) break;
+        // Sibling nested list of a different kind under the same parent <li>
+        stack.pop();
+        const grand = stack[stack.length - 1];
+        if (grand.items.length > 0) {
+          const parentItem = grand.items[grand.items.length - 1];
+          const childList = { kind: info.kind, start: info.start, indent: info.indent, items: [] };
+          parentItem.children.push(childList);
+          stack.push(childList);
+          current = childList;
+        }
+      }
+
+      current.items.push({ text: info.text, checked: info.checked, children: [] });
+      i += 1;
+    }
+
+    return { html: renderListTreeToHtml(rootList, escFn), nextIndex: i };
+  }
+
+  function renderListTreeToMarkdown(listNode, depth = 0) {
+    const pad = '  '.repeat(depth);
+    const lines = [];
+    const startNum = listNode.kind === 'ol' && Number.isFinite(Number(listNode.start)) && Number(listNode.start) >= 1
+      ? Math.round(Number(listNode.start))
+      : 1;
+
+    (listNode.items || []).forEach((item, idx) => {
+      const normalized = typeof item === 'string'
+        ? { text: item, checked: false, children: [] }
+        : { text: item.text ?? '', checked: Boolean(item.checked), children: Array.isArray(item.children) ? item.children : [] };
+      if (listNode.kind === 'checklist') {
+        lines.push(`${pad}- [${normalized.checked ? 'x' : ' '}] ${normalized.text}`);
+      } else if (listNode.kind === 'ol') {
+        lines.push(`${pad}${startNum + idx}. ${normalized.text}`);
+      } else {
+        lines.push(`${pad}- ${normalized.text}`);
+      }
+      for (const childList of normalized.children) {
+        const sub = renderListTreeToMarkdown(childList, depth + 1);
+        if (sub) lines.push(sub);
+      }
+    });
+    return lines.join('\n');
   }
 
   /**
@@ -306,7 +466,14 @@
         continue;
       }
 
-      // 5. Pipe Table
+      // 5. Pipe Table (with optional <!-- table-widths: ... --> metadata comment)
+      const tableMetaComment = parseTableWidthsComment(trimmed);
+      if (tableMetaComment && isPipeTableStart(lines, i + 1)) {
+        const parsedTable = parsePipeTable(lines, i + 1);
+        htmlBlocks.push(buildTableIslandHtml(parsedTable.rows, tableMetaComment));
+        i = parsedTable.nextIndex;
+        continue;
+      }
       if (isPipeTableStart(lines, i)) {
         const parsedTable = parsePipeTable(lines, i);
         htmlBlocks.push(buildTableIslandHtml(parsedTable.rows));
@@ -326,45 +493,15 @@
         continue;
       }
 
-      // 7. Checklist (group consecutive items into <ul class="note-checklist">)
-      if (/^\s*[-*+]\s+\[([ xX])\]\s*/.test(line)) {
-        const items = [];
-        while (i < lines.length) {
-          const tm = lines[i].match(/^\s*[-*+]\s+\[([ xX])\]\s*(.*)$/);
-          if (!tm) break;
-          const checked = tm[1].toLowerCase() === 'x';
-          items.push(`<li data-checked="${checked}">${renderInlineHtml(tm[2], escFn) || '<br>'}</li>`);
-          i += 1;
+      // 7–9. Nested Checklist / Bullet List / Numbered List (with ol[start])
+      const listInfo = parseListLineInfo(line);
+      if (listInfo) {
+        const parsedList = parseNestedListBlock(lines, i, escFn);
+        if (parsedList) {
+          htmlBlocks.push(parsedList.html);
+          i = parsedList.nextIndex;
+          continue;
         }
-        htmlBlocks.push(`<ul class="note-checklist">${items.join('')}</ul>`);
-        continue;
-      }
-
-      // 8. Bullet list
-      if (/^\s*[-*+]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length) {
-          if (/^\s*[-*+]\s+\[([ xX])\]\s*/.test(lines[i])) break;
-          const bm = lines[i].match(/^\s*[-*+]\s+(.*)$/);
-          if (!bm) break;
-          items.push(`<li>${renderInlineHtml(bm[1], escFn) || '<br>'}</li>`);
-          i += 1;
-        }
-        htmlBlocks.push(`<ul>${items.join('')}</ul>`);
-        continue;
-      }
-
-      // 9. Numbered list
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length) {
-          const nm = lines[i].match(/^\s*\d+\.\s+(.*)$/);
-          if (!nm) break;
-          items.push(`<li>${renderInlineHtml(nm[1], escFn) || '<br>'}</li>`);
-          i += 1;
-        }
-        htmlBlocks.push(`<ol>${items.join('')}</ol>`);
-        continue;
       }
 
       // 10. Paragraph
@@ -376,11 +513,11 @@
         !/^`{3,}/.test(lines[i]) &&
         !/^(#{1,6})\s+/.test(lines[i]) &&
         !/^>\s?/.test(lines[i]) &&
-        !/^\s*[-*+]\s+/.test(lines[i]) &&
-        !/^\s*\d+\.\s+/.test(lines[i]) &&
+        !parseListLineInfo(lines[i]) &&
         !/^(\*{3,}|-{3,}|_{3,})\s*$/.test(lines[i].trim()) &&
         !/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/.test(lines[i].trim()) &&
         !parseHtmlFigureOrImgLine(lines[i].trim()) &&
+        !(parseTableWidthsComment(lines[i].trim()) && isPipeTableStart(lines, i + 1)) &&
         !isPipeTableStart(lines, i)
       ) {
         pLines.push(lines[i]);
@@ -550,11 +687,9 @@
         case 'blockquote':
           return String(b.text || '').split('\n').map((l) => `> ${l}`).join('\n');
         case 'ul':
-          return (b.items || []).map((t) => `- ${t}`).join('\n');
         case 'ol':
-          return (b.items || []).map((t, i) => `${i + 1}. ${t}`).join('\n');
         case 'checklist':
-          return (b.items || []).map((it) => `- [${it.checked ? 'x' : ' '}] ${it.text}`).join('\n');
+          return renderListTreeToMarkdown(b, 0);
         case 'code': {
           const lang = String(b.lang || 'text').trim() || 'text';
           const rawCode = String(b.code || '');
@@ -569,7 +704,9 @@
           const fmtRow = (r) =>
             `| ${Array.from({ length: cols }, (_, c) => String(r[c] ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')).join(' | ')} |`;
           const sep = `| ${Array.from({ length: cols }, () => '---').join(' | ')} |`;
-          return [fmtRow(rows[0]), sep, ...rows.slice(1).map(fmtRow)].join('\n');
+          const metaLine = formatTableWidthsComment(b.colWidths, b.tableWidth);
+          const tableLines = [fmtRow(rows[0]), sep, ...rows.slice(1).map(fmtRow)];
+          return metaLine ? `${metaLine}\n${tableLines.join('\n')}` : tableLines.join('\n');
         }
         case 'image': {
           const norm = Schema ? Schema.normalizeAssetPath(b.src) : b.src;
@@ -728,8 +865,14 @@
         } else if (child.getAttribute('data-table-json')) {
           try { rows = JSON.parse(child.getAttribute('data-table-json')); } catch (_) {}
         }
+        const rawCols = (child.getAttribute('data-col-widths') || '').trim();
+        const colWidths = rawCols
+          ? rawCols.split(',').map((x) => parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 40)
+          : null;
+        const rawTw = parseInt(child.getAttribute('data-table-width') || '', 10);
+        const tableWidth = Number.isFinite(rawTw) && rawTw >= 200 ? rawTw : null;
         if (rows && rows.length > 0) {
-          blocks.push({ kind: 'table', rows });
+          blocks.push({ kind: 'table', rows, colWidths: colWidths && colWidths.length ? colWidths : null, tableWidth });
         }
         continue;
       }
@@ -767,22 +910,37 @@
         continue;
       }
 
-      if (tag === 'ul' && child.classList && child.classList.contains('note-checklist')) {
-        const items = Array.from(child.children)
-          .filter((li) => li.tagName && li.tagName.toLowerCase() === 'li')
-          .map((li) => ({
-            checked: li.getAttribute('data-checked') === 'true',
-            text: cleanInlineMd(Array.from(li.childNodes).map(serializeInlineDomNode).join(''))
-          }));
-        if (items.length > 0) blocks.push({ kind: 'checklist', items });
-        continue;
-      }
-
       if (tag === 'ul' || tag === 'ol') {
-        const items = Array.from(child.children)
-          .filter((li) => li.tagName && li.tagName.toLowerCase() === 'li')
-          .map((li) => cleanInlineMd(Array.from(li.childNodes).map(serializeInlineDomNode).join('')));
-        if (items.length > 0) blocks.push({ kind: tag, items });
+        const extractDomList = (listEl) => {
+          const lTag = listEl.tagName.toLowerCase();
+          const kind = (lTag === 'ul' && listEl.classList && listEl.classList.contains('note-checklist'))
+            ? 'checklist'
+            : (lTag === 'ol' ? 'ol' : 'ul');
+          const startAttr = lTag === 'ol' ? parseInt(listEl.getAttribute('start') || '1', 10) : 1;
+          const start = Number.isFinite(startAttr) && startAttr >= 1 ? startAttr : 1;
+          const items = [];
+          for (const li of Array.from(listEl.children || [])) {
+            if (!li.tagName || li.tagName.toLowerCase() !== 'li') continue;
+            const inlineParts = [];
+            const childLists = [];
+            for (const n of Array.from(li.childNodes || [])) {
+              if (n.nodeType === 1 && (n.tagName.toLowerCase() === 'ul' || n.tagName.toLowerCase() === 'ol')) {
+                const sub = extractDomList(n);
+                if (sub && sub.items.length > 0) childLists.push(sub);
+              } else {
+                inlineParts.push(serializeInlineDomNode(n));
+              }
+            }
+            items.push({
+              checked: li.getAttribute('data-checked') === 'true',
+              text: cleanInlineMd(inlineParts.join('')),
+              children: childLists
+            });
+          }
+          return { kind, start, items };
+        };
+        const listTree = extractDomList(child);
+        if (listTree.items.length > 0) blocks.push(listTree);
         continue;
       }
 
@@ -843,20 +1001,99 @@
     return cleanInlineMd(unescapeHtml(s));
   }
 
-  function serializeCanonicalHtmlToMarkdown(pageTitle, canonicalHtml) {
-    const src = String(canonicalHtml || '');
-    const blocks = [];
-    const topRe = /<(p|h1|h2|h3|blockquote|ul|ol|figure|div)\b([^>]*)>([\s\S]*?)<\/\1>|<hr\s*\/?>/gi;
-    let m;
+  /**
+   * Balanced top-level HTML element scanner (handles nested <ul>/<ol>/<li> cleanly without DOM).
+   */
+  function scanBalancedElements(html, allowedTags) {
+    const src = String(html || '');
+    const results = [];
+    let pos = 0;
+    const tagRe = /<(\/?)([a-zA-Z0-9]+)\b([^>]*)>/g;
 
-    while ((m = topRe.exec(src)) !== null) {
-      if (!m[1]) {
+    while (pos < src.length) {
+      tagRe.lastIndex = pos;
+      const m = tagRe.exec(src);
+      if (!m) break;
+      const isClose = m[1] === '/';
+      const tag = m[2].toLowerCase();
+      const attrs = m[3] || '';
+      if (isClose) {
+        pos = tagRe.lastIndex;
+        continue;
+      }
+      if (tag === 'hr') {
+        if (allowedTags.has('hr')) results.push({ tag: 'hr', attrs, inner: '' });
+        pos = tagRe.lastIndex;
+        continue;
+      }
+      if (!allowedTags.has(tag)) {
+        pos = tagRe.lastIndex;
+        continue;
+      }
+      // Find matching closing tag accounting for same-tag nesting
+      const contentStart = tagRe.lastIndex;
+      let depth = 1;
+      let innerEnd = src.length;
+      let scanPos = contentStart;
+      const nestedRe = new RegExp(`<(\\/?)${tag}\\b[^>]*>`, 'gi');
+      nestedRe.lastIndex = scanPos;
+      let nm;
+      while ((nm = nestedRe.exec(src)) !== null) {
+        if (nm[1] === '/') {
+          depth -= 1;
+          if (depth === 0) {
+            innerEnd = nm.index;
+            scanPos = nestedRe.lastIndex;
+            break;
+          }
+        } else if (!/\/\s*>$/.test(nm[0])) {
+          depth += 1;
+        }
+      }
+      results.push({ tag, attrs, inner: src.slice(contentStart, innerEnd) });
+      pos = depth === 0 ? scanPos : src.length;
+    }
+    return results;
+  }
+
+  function parseCanonicalListHtml(tag, attrs, inner) {
+    const kind = (tag === 'ul' && /\bnote-checklist\b/i.test(attrs))
+      ? 'checklist'
+      : (tag === 'ol' ? 'ol' : 'ul');
+    const startM = tag === 'ol' ? attrs.match(/\bstart="(\d+)"/i) : null;
+    const start = startM ? Math.max(1, parseInt(startM[1], 10)) : 1;
+    const liNodes = scanBalancedElements(inner, new Set(['li']));
+    const items = liNodes.map((li) => {
+      const checked = /\bdata-checked="true"/i.test(li.attrs);
+      const subLists = scanBalancedElements(li.inner, new Set(['ul', 'ol']));
+      let inlinePart = li.inner;
+      const firstSubIdx = li.inner.search(/<(?:ul|ol)\b/i);
+      if (firstSubIdx >= 0) inlinePart = li.inner.slice(0, firstSubIdx);
+      const children = subLists
+        .map((sub) => parseCanonicalListHtml(sub.tag, sub.attrs, sub.inner))
+        .filter((c) => c.items.length > 0);
+      return {
+        checked,
+        text: inlineCanonicalHtmlToMd(inlinePart),
+        children
+      };
+    });
+    return { kind, start, items };
+  }
+
+  function serializeCanonicalHtmlToMarkdown(pageTitle, canonicalHtml) {
+    const blocks = [];
+    const topNodes = scanBalancedElements(
+      canonicalHtml,
+      new Set(['p', 'h1', 'h2', 'h3', 'blockquote', 'ul', 'ol', 'figure', 'div', 'hr'])
+    );
+
+    for (const node of topNodes) {
+      const { tag, attrs, inner } = node;
+      if (tag === 'hr') {
         blocks.push({ kind: 'hr' });
         continue;
       }
-      const tag = m[1].toLowerCase();
-      const attrs = m[2] || '';
-      const inner = m[3] || '';
 
       if (/data-guardian\s*=\s*["']true["']/i.test(attrs)) continue;
       if (/class\s*=\s*["'][^"']*\bis-uploading\b/i.test(attrs)) continue;
@@ -874,9 +1111,20 @@
 
       if (tag === 'div' && /\bnote-table-island\b/i.test(attrs)) {
         const tblM = attrs.match(/\bdata-table-json="([^"]*)"/i);
+        const colsM = attrs.match(/\bdata-col-widths="([^"]*)"/i);
+        const twM = attrs.match(/\bdata-table-width="(\d+)"/i);
         if (tblM) {
           try {
-            blocks.push({ kind: 'table', rows: JSON.parse(unescapeHtml(tblM[1])) });
+            const colWidths = colsM
+              ? colsM[1].split(',').map((x) => parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 40)
+              : null;
+            const tableWidth = twM ? parseInt(twM[1], 10) : null;
+            blocks.push({
+              kind: 'table',
+              rows: JSON.parse(unescapeHtml(tblM[1])),
+              colWidths: colWidths && colWidths.length ? colWidths : null,
+              tableWidth: Number.isFinite(tableWidth) && tableWidth >= 200 ? tableWidth : null
+            });
           } catch (_) {}
         }
         continue;
@@ -915,26 +1163,9 @@
         continue;
       }
 
-      if (tag === 'ul' && /\bnote-checklist\b/i.test(attrs)) {
-        const items = [];
-        const liRe = /<li\b([^>]*)>([\s\S]*?)<\/li>/gi;
-        let lm;
-        while ((lm = liRe.exec(inner)) !== null) {
-          const checked = /\bdata-checked="true"/i.test(lm[1]);
-          items.push({ checked, text: inlineCanonicalHtmlToMd(lm[2]) });
-        }
-        if (items.length > 0) blocks.push({ kind: 'checklist', items });
-        continue;
-      }
-
       if (tag === 'ul' || tag === 'ol') {
-        const items = [];
-        const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
-        let lm;
-        while ((lm = liRe.exec(inner)) !== null) {
-          items.push(inlineCanonicalHtmlToMd(lm[1]));
-        }
-        if (items.length > 0) blocks.push({ kind: tag, items });
+        const listTree = parseCanonicalListHtml(tag, attrs, inner);
+        if (listTree.items.length > 0) blocks.push(listTree);
         continue;
       }
 

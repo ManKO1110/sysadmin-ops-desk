@@ -1921,9 +1921,15 @@ html, body {
 }
 
 .notion-page {
-  max-width: 820px;
+  max-width: 1140px;
   margin: 0 auto;
-  padding: 28px 48px 140px;
+  padding: 22px 32px 140px;
+  transition: max-width 0.16s ease;
+}
+
+.notion-page.is-full-width {
+  max-width: 100%;
+  padding: 22px 24px 140px;
 }
 
 .notion-page-header {
@@ -3638,6 +3644,196 @@ mark[data-bg="amber"] { background: var(--note-bg-amber); color: inherit; paddin
 
 .notes-cleanup-row:last-child {
   border-bottom: none;
+}
+
+/* ==========================================================================
+   v1.1.0 — Nested Lists, Table Free-Width Resizing & Timeoff Record Module
+   ========================================================================== */
+
+.note-editor-root ul ul {
+  list-style-type: circle;
+  margin: 2px 0;
+  padding-left: 22px;
+}
+
+.note-editor-root ul ul ul {
+  list-style-type: square;
+}
+
+.note-editor-root ol ol,
+.note-editor-root ul ol,
+.note-editor-root ol ul {
+  margin: 2px 0;
+  padding-left: 22px;
+}
+
+.note-editor-root ul.note-checklist ul.note-checklist {
+  list-style-type: none;
+  padding-left: 22px;
+}
+
+/* Draggable Table Column & Overall Width Resizing */
+.note-table-island .notion-table-wrap {
+  position: relative;
+  padding-right: 8px;
+}
+
+.note-table-island .notion-table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.note-table-island .notion-table.has-custom-width {
+  table-layout: fixed;
+}
+
+.note-table-island .notion-table th {
+  position: relative;
+}
+
+.note-table-island .notion-table th,
+.note-table-island .notion-table td {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.note-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 3;
+  user-select: none;
+  touch-action: none;
+}
+
+.note-col-resizer:hover,
+.note-col-resizer:active {
+  background: var(--accent-blue);
+  opacity: 0.45;
+}
+
+.note-table-resizer {
+  position: absolute;
+  top: 4px;
+  right: 0;
+  bottom: 34px;
+  width: 6px;
+  cursor: ew-resize;
+  border-radius: 3px;
+  opacity: 0.35;
+  background: var(--border-default);
+  transition: opacity 0.12s ease, background 0.12s ease;
+  touch-action: none;
+}
+
+.note-table-island:hover .note-table-resizer {
+  opacity: 0.75;
+}
+
+.note-table-resizer:hover,
+.note-table-resizer:active {
+  opacity: 1;
+  background: var(--accent-blue);
+}
+
+/* Timeoff Record Module */
+.timeoff-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 820px) {
+  .timeoff-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.timeoff-kpi-card {
+  padding: 12px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.timeoff-kpi-card.kpi-accent {
+  border-color: var(--border-accent);
+}
+
+.timeoff-kpi-card.kpi-danger {
+  border-color: rgba(184, 41, 47, 0.45);
+}
+
+.timeoff-kpi-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.timeoff-kpi-val {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.timeoff-kpi-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.kpi-earn {
+  color: var(--accent-green);
+}
+
+.kpi-spend {
+  color: var(--accent-amber);
+}
+
+.timeoff-kpi-card.kpi-danger .timeoff-kpi-val {
+  color: var(--accent-red);
+}
+
+.to-type-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.to-type-pill .to-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.to-pill-earn {
+  background: var(--accent-green-bg);
+  color: var(--accent-green);
+}
+
+.to-pill-spend {
+  background: var(--accent-amber-bg);
+  color: var(--accent-amber);
+}
+
+.timeoff-calc-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--callout-warm-border);
+  background: var(--callout-warm-bg);
+  color: var(--callout-warm-text);
+  font-size: 13px;
 }
 
 /* ==========================================================================

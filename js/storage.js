@@ -88,7 +88,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.10',
+          appVersion: this.kernel ? this.kernel.version : '1.1.0',
           workspaceId: this._generateWorkspaceId(),
           createdAt: now,
           updatedAt: now,
@@ -103,6 +103,7 @@
         },
         tasks: [],
         inventory: [],
+        timeoff: [],
         passwordHistory: [],
         vault: {
           enabled: false
@@ -115,6 +116,7 @@
       const parsed = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
       const rawTasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
       const rawInventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
+      const rawTimeoff = Array.isArray(parsed.timeoff) ? parsed.timeoff : [];
       const rawEnvs = Array.isArray(parsed.settings?.environments) && parsed.settings.environments.length
         ? parsed.settings.environments
         : defaults.settings.environments;
@@ -126,6 +128,10 @@
       const normalizedInventory = rawInventory
         .filter((h) => h && typeof h === 'object' && !Array.isArray(h))
         .map((h) => this._normalizeHost(h, parsed.settings));
+
+      const normalizedTimeoff = rawTimeoff
+        .filter((r) => r && typeof r === 'object' && !Array.isArray(r))
+        .map((r) => this._normalizeTimeoff(r));
 
       const envSet = [];
       const seen = new Set();
@@ -157,7 +163,7 @@
           ...rawMeta,
           workspaceId: existingWsId,
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.0.10'
+          appVersion: this.kernel ? this.kernel.version : '1.1.0'
         },
         settings: {
           ...defaults.settings,
@@ -172,6 +178,7 @@
         },
         tasks: normalizedTasks,
         inventory: normalizedInventory,
+        timeoff: normalizedTimeoff,
         passwordHistory: Array.isArray(parsed.passwordHistory)
           ? parsed.passwordHistory
             .filter((p) => p && typeof p === 'object' && typeof p.value === 'string' && p.value.length > 0)
@@ -217,6 +224,31 @@
         priority,
         hostname: String(raw.hostname ?? ''),
         dueDate: String(raw.dueDate ?? ''),
+        createdAt: raw.createdAt || now,
+        updatedAt: raw.updatedAt || now
+      };
+    }
+
+    _normalizeTimeoff(raw) {
+      const now = new Date().toISOString();
+      const typeRaw = String(raw.type || 'earn').trim().toLowerCase();
+      const type = typeRaw === 'spend' ? 'spend' : 'earn';
+      const round2 = (n) => Math.round(n * 100) / 100;
+      const rawHours = Number.isFinite(Number(raw.rawHours)) && Number(raw.rawHours) >= 0 ? round2(Number(raw.rawHours)) : 0;
+      const mealHours = Number.isFinite(Number(raw.mealHours)) && Number(raw.mealHours) >= 0 ? round2(Number(raw.mealHours)) : 0;
+      const computedNet = Math.max(0, round2(rawHours - mealHours));
+      const netHours = Number.isFinite(Number(raw.netHours)) && Number(raw.netHours) >= 0 ? round2(Number(raw.netHours)) : computedNet;
+      return {
+        ...raw,
+        id: String(raw.id || '').trim() || (this.kernel ? this.kernel.uid('to') : `to_${Date.now().toString(36)}`),
+        date: String(raw.date || now.slice(0, 10)).slice(0, 10),
+        type,
+        startTime: String(raw.startTime || '').trim(),
+        endTime: String(raw.endTime || '').trim(),
+        rawHours,
+        mealHours,
+        netHours,
+        notes: String(raw.notes ?? ''),
         createdAt: raw.createdAt || now,
         updatedAt: raw.updatedAt || now
       };
@@ -525,6 +557,46 @@
       this.scheduleSave('inventory');
       this.bus.emit('inventory:updated', this._data.inventory);
       this.bus.emit('data:changed', { scope: 'inventory' });
+    }
+
+    getTimeoffRecords() {
+      return Array.isArray(this._data.timeoff) ? this._data.timeoff : [];
+    }
+
+    saveTimeoffRecord(record) {
+      if (!Array.isArray(this._data.timeoff)) this._data.timeoff = [];
+      const now = new Date().toISOString();
+      const normalized = this._normalizeTimeoff(record || {});
+      const idx = this._data.timeoff.findIndex((r) => r.id === normalized.id);
+      let saved;
+      if (idx >= 0) {
+        saved = {
+          ...this._data.timeoff[idx],
+          ...normalized,
+          updatedAt: now
+        };
+        this._data.timeoff[idx] = saved;
+      } else {
+        saved = {
+          ...normalized,
+          id: record && record.id ? normalized.id : (this.kernel ? this.kernel.uid('to') : `to_${Date.now().toString(36)}`),
+          createdAt: now,
+          updatedAt: now
+        };
+        this._data.timeoff.unshift(saved);
+      }
+      this.scheduleSave('timeoff');
+      this.bus.emit('timeoff:updated', this._data.timeoff);
+      this.bus.emit('data:changed', { scope: 'timeoff' });
+      return saved;
+    }
+
+    deleteTimeoffRecord(recordId) {
+      if (!Array.isArray(this._data.timeoff)) this._data.timeoff = [];
+      this._data.timeoff = this._data.timeoff.filter((r) => r.id !== recordId);
+      this.scheduleSave('timeoff');
+      this.bus.emit('timeoff:updated', this._data.timeoff);
+      this.bus.emit('data:changed', { scope: 'timeoff' });
     }
 
     // ------------------------------------------------------------------------

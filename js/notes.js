@@ -6,6 +6,7 @@
   const STATUS_DEBOUNCE_MS = 600;
   const SIDEBAR_WIDTH_KEY = 'opsdesk_notes_sidebar_width';
   const COLLAPSED_FOLDERS_KEY = 'opsdesk_notes_collapsed_folders';
+  const FULL_WIDTH_KEY = 'opsdesk_notes_full_width';
   const FTS_SLICE_SIZE = 20;
 
   function formatBytes(bytes) {
@@ -171,6 +172,7 @@
       }
 
       const savedWidth = this._getSavedSidebarWidth();
+      const isFullWidth = this._getSavedFullWidth();
       this._container.innerHTML = `
         <div class="notes-layout" id="notes-layout" style="--notes-sidebar-width: ${savedWidth}px">
           <aside class="notes-sidebar">
@@ -211,6 +213,8 @@
                   <button id="notes-delete-btn" class="btn btn-xs btn-danger" type="button">Delete</button>
                 </div>
                 <div class="notes-toolbar-right">
+                  <button id="notes-width-toggle-btn" class="btn btn-xs" type="button" title="Toggle Wide (1140px) vs Full Width editor">${isFullWidth ? 'Width: Full' : 'Width: Wide'}</button>
+                  <button id="notes-export-html-btn" class="btn btn-xs" type="button" title="Export active note as standalone offline .html with embedded images">Export HTML</button>
                   <div class="segmented-toggle" role="tablist" aria-label="Editor mode">
                     <button id="mode-rich-btn" class="segmented-btn active" type="button">Rich</button>
                     <button id="mode-raw-btn" class="segmented-btn" type="button">Raw .md</button>
@@ -234,12 +238,12 @@
 
               <!-- Rich OneNote Canvas -->
               <div id="notes-rich-scroll" class="notes-canvas-scroll">
-                <div class="notion-page">
+                <div class="notion-page${isFullWidth ? ' is-full-width' : ''}" id="notion-page-sheet">
                   <div class="notion-page-header">
                     <input id="notion-page-title" class="notion-page-title" type="text" placeholder="Untitled Page">
                     <div class="notion-page-meta">
                       <span id="notion-meta-stats">0 blocks</span>
-                      <span>Type <code>/</code> for blocks &bull; Drag/paste screenshots &bull; Double-click image to zoom</span>
+                      <span>Type <code>/</code> for blocks &bull; <code>Tab</code>/<code>Shift+Tab</code> indent list &bull; Drag/paste screenshots</span>
                     </div>
                   </div>
                   <div id="note-editor-root" class="note-editor-root" contenteditable="true" spellcheck="true" aria-label="Rich note editor"></div>
@@ -275,6 +279,8 @@
       this._container.querySelector('#notes-move-btn').addEventListener('click', () => this.promptMoveNote());
       this._container.querySelector('#notes-rename-btn').addEventListener('click', () => this.promptRenameNote());
       this._container.querySelector('#notes-delete-btn').addEventListener('click', () => this.confirmDeleteNote());
+      this._container.querySelector('#notes-width-toggle-btn').addEventListener('click', () => this.togglePageWidth());
+      this._container.querySelector('#notes-export-html-btn').addEventListener('click', () => this.exportActiveNoteToHtml());
       this._container.querySelector('#notes-save-btn').addEventListener('click', () => this.flushEditorSave());
 
       this._container.querySelector('#notes-collapse-all').addEventListener('click', () => {
@@ -1106,6 +1112,284 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1500);
+    },
+
+    _getSavedFullWidth() {
+      try {
+        return localStorage.getItem(FULL_WIDTH_KEY) === '1';
+      } catch (_) {
+        return false;
+      }
+    },
+
+    togglePageWidth() {
+      const next = !this._getSavedFullWidth();
+      try {
+        localStorage.setItem(FULL_WIDTH_KEY, next ? '1' : '0');
+      } catch (_) {}
+      const sheet = this._container?.querySelector('#notion-page-sheet');
+      const btn = this._container?.querySelector('#notes-width-toggle-btn');
+      if (sheet) sheet.classList.toggle('is-full-width', next);
+      if (btn) btn.textContent = next ? 'Width: Full' : 'Width: Wide';
+    },
+
+    _blobToDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('Failed to encode asset blob'));
+        reader.readAsDataURL(blob);
+      });
+    },
+
+    /**
+     * Pure async builder for a self-contained offline HTML document from a note's Markdown.
+     * Resolves assets/... images to embedded Base64 data URIs ONLY inside the exported HTML.
+     */
+    async buildStandaloneHtml(pageTitle, mdText, { resolveAssetDataUrl = null, theme = 'light', filename = '' } = {}) {
+      const Codec = window.NotesCodec;
+      const Schema = window.NotesSchema;
+      const Highlighter = window.SyntaxHighlighter;
+      const esc = Schema ? Schema.escapeHtml : ((s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+      const unesc = Schema ? Schema.unescapeHtml : ((s) => String(s ?? ''));
+
+      const parsed = Codec.parseMarkdownToCanonicalHtml(mdText || '');
+      const title = String(pageTitle || parsed.pageTitle || filename.replace(/\.md$/i, '') || 'Untitled Note').trim();
+      let bodyHtml = parsed.html || '<p><br></p>';
+
+      // 1. Expand code islands into syntax-highlighted <pre> blocks
+      bodyHtml = bodyHtml.replace(
+        /<div\b[^>]*class="[^"]*note-code-island[^"]*"[^>]*><\/div>/gi,
+        (fullTag) => {
+          const langM = fullTag.match(/\bdata-lang="([^"]*)"/i);
+          const codeM = fullTag.match(/\bdata-code="([^"]*)"/i);
+          const lang = langM ? unesc(langM[1]) : 'text';
+          const code = codeM ? unesc(codeM[1]) : '';
+          const rendered = Highlighter ? Highlighter.highlight(code, lang) : esc(code);
+          return `<div class="exp-code-wrap"><div class="exp-code-lang">${esc(lang)}</div><pre class="syntax-code"><code>${rendered}</code></pre></div>`;
+        }
+      );
+
+      // 2. Expand table islands into clean semantic HTML tables preserving column & overall widths
+      bodyHtml = bodyHtml.replace(
+        /<div\b[^>]*class="[^"]*note-table-island[^"]*"[^>]*><\/div>/gi,
+        (fullTag) => {
+          const tblM = fullTag.match(/\bdata-table-json="([^"]*)"/i);
+          const colsM = fullTag.match(/\bdata-col-widths="([^"]*)"/i);
+          const twM = fullTag.match(/\bdata-table-width="(\d+)"/i);
+          let rows = [['Col 1', 'Col 2']];
+          if (tblM) {
+            try { rows = JSON.parse(unesc(tblM[1])); } catch (_) {}
+          }
+          const colWidths = colsM
+            ? colsM[1].split(',').map((x) => parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 40)
+            : null;
+          const tableWidth = twM ? parseInt(twM[1], 10) : null;
+          const cols = Math.max(1, rows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 1));
+          const colgroupHtml = colWidths && colWidths.length > 0
+            ? `<colgroup>${Array.from({ length: cols }, (_, i) => `<col${colWidths[i] ? ` style="width:${colWidths[i]}px"` : ''}>`).join('')}</colgroup>`
+            : '';
+          const styleAttr = tableWidth && tableWidth >= 200
+            ? ` style="width:${tableWidth}px;table-layout:fixed"`
+            : (colWidths && colWidths.length > 0 ? ' style="table-layout:fixed"' : '');
+          const headCells = Array.from({ length: cols }, (_, i) => `<th>${esc((rows[0] && rows[0][i]) ?? '')}</th>`).join('');
+          const bodyRows = rows.slice(1).map((r) =>
+            `<tr>${Array.from({ length: cols }, (_, i) => `<td>${esc((r && r[i]) ?? '')}</td>`).join('')}</tr>`
+          ).join('');
+          return `<div class="exp-table-wrap"><table class="exp-table"${styleAttr}>${colgroupHtml}<thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+        }
+      );
+
+      // 3. Inline workspace images (assets/...) as Base64 data URIs
+      const assetMatches = [];
+      bodyHtml.replace(/<img\b([^>]*)\bdata-asset-src="([^"]+)"([^>]*)>/gi, (full, pre, relPath, post) => {
+        assetMatches.push({ full, pre, relPath: unesc(relPath), post });
+        return full;
+      });
+
+      const resolvedMap = new Map();
+      for (const item of assetMatches) {
+        if (resolvedMap.has(item.relPath)) continue;
+        let dataUri = '';
+        if (typeof resolveAssetDataUrl === 'function') {
+          try {
+            dataUri = await resolveAssetDataUrl(item.relPath) || '';
+          } catch (_) {
+            dataUri = '';
+          }
+        }
+        resolvedMap.set(item.relPath, dataUri);
+      }
+
+      bodyHtml = bodyHtml.replace(/<img\b([^>]*)\bdata-asset-src="([^"]+)"([^>]*)>/gi, (_, pre, rawPath, post) => {
+        const relPath = unesc(rawPath);
+        const dataUri = resolvedMap.get(relPath) || '';
+        const mergedAttrs = `${pre} ${post}`.replace(/\bdraggable="[^"]*"/gi, '').replace(/\bdecoding="[^"]*"/gi, '').trim();
+        if (!dataUri) {
+          return `<div class="exp-img-missing">[Missing image: ${esc(relPath)}]</div>`;
+        }
+        return `<img src="${dataUri}" ${mergedAttrs}>`;
+      });
+
+      // 4. Clean contenteditable attributes & add semantic checklist markers
+      bodyHtml = bodyHtml.replace(/\scontenteditable="[^"]*"/gi, '');
+      bodyHtml = bodyHtml.replace(/<li\s+data-checked="true">/gi, '<li class="chk-done" data-checked="true"><span class="chk-box">&#9745;</span> ');
+      bodyHtml = bodyHtml.replace(/<li\s+data-checked="false">/gi, '<li class="chk-todo" data-checked="false"><span class="chk-box">&#9744;</span> ');
+
+      const isDark = theme === 'dark';
+      const exportDate = new Date().toLocaleString();
+      const maxWidthCss = this._getSavedFullWidth() ? '100%' : '1140px';
+
+      return `<!DOCTYPE html>
+<html lang="en" data-theme="${isDark ? 'dark' : 'light'}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${esc(title)}</title>
+  <style>
+    :root {
+      --bg: ${isDark ? '#141917' : '#f7f7f4'};
+      --sheet: ${isDark ? '#1a201e' : '#ffffff'};
+      --surface: ${isDark ? '#212926' : '#f5f5f1'};
+      --border: ${isDark ? '#2d3733' : '#e4e4dd'};
+      --text: ${isDark ? '#ecf1ef' : '#181b19'};
+      --muted: ${isDark ? '#9aa6a1' : '#5e6661'};
+      --accent: ${isDark ? '#38b2a6' : '#155e57'};
+      --stripe: ${isDark ? 'rgba(255,255,255,0.03)' : 'rgba(21,94,87,0.035)'};
+      --fg-red: ${isDark ? '#f87171' : '#b8292f'};
+      --fg-amber: ${isDark ? '#fbbf24' : '#b45309'};
+      --fg-green: ${isDark ? '#4ade80' : '#166534'};
+      --fg-blue: ${isDark ? '#60a5fa' : '#1d4ed8'};
+      --fg-purple: ${isDark ? '#c084fc' : '#6d28d9'};
+      --fg-muted: ${isDark ? '#94a3b8' : '#64706a'};
+      --bg-yellow: ${isDark ? 'rgba(250,204,21,0.24)' : '#fef08a'};
+      --bg-green: ${isDark ? 'rgba(74,222,128,0.22)' : '#d1fae5'};
+      --bg-blue: ${isDark ? 'rgba(96,165,250,0.24)' : '#dbeafe'};
+      --bg-pink: ${isDark ? 'rgba(244,114,182,0.24)' : '#fce7f3'};
+      --bg-amber: ${isDark ? 'rgba(251,191,36,0.24)' : '#ffedd5'};
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.65;
+    }
+    .page {
+      max-width: ${maxWidthCss};
+      margin: 0 auto;
+      background: var(--sheet);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 32px 40px;
+    }
+    .doc-header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 22px;
+    }
+    .doc-title { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+    .doc-meta { margin-top: 6px; font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    h1, h2, h3 { margin: 1.2em 0 0.45em; line-height: 1.3; }
+    h1 { font-size: 24px; } h2 { font-size: 20px; } h3 { font-size: 17px; }
+    p { margin: 0.5em 0; }
+    p.note-spacer { min-height: 1em; }
+    a { color: var(--accent); text-decoration: underline; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: var(--surface); padding: 1px 5px; border-radius: 4px; }
+    blockquote { margin: 0.8em 0; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 8px 8px 0; }
+    hr { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
+    ul, ol { margin: 0.45em 0; padding-left: 1.65em; }
+    ul ul, ul ol, ol ul, ol ol { margin: 0.2em 0; }
+    ul.note-checklist { list-style: none; padding-left: 0.4em; }
+    ul.note-checklist ul.note-checklist { padding-left: 1.4em; }
+    li.chk-done { color: var(--muted); text-decoration: line-through; }
+    .chk-box { display: inline-block; margin-right: 4px; text-decoration: none; color: var(--accent); }
+    span[data-fg="red"] { color: var(--fg-red); }
+    span[data-fg="amber"] { color: var(--fg-amber); }
+    span[data-fg="green"] { color: var(--fg-green); }
+    span[data-fg="blue"] { color: var(--fg-blue); }
+    span[data-fg="purple"] { color: var(--fg-purple); }
+    span[data-fg="muted"] { color: var(--fg-muted); }
+    mark[data-bg="yellow"] { background: var(--bg-yellow); color: inherit; padding: 0 3px; border-radius: 3px; }
+    mark[data-bg="green"] { background: var(--bg-green); color: inherit; padding: 0 3px; border-radius: 3px; }
+    mark[data-bg="blue"] { background: var(--bg-blue); color: inherit; padding: 0 3px; border-radius: 3px; }
+    mark[data-bg="pink"] { background: var(--bg-pink); color: inherit; padding: 0 3px; border-radius: 3px; }
+    mark[data-bg="amber"] { background: var(--bg-amber); color: inherit; padding: 0 3px; border-radius: 3px; }
+    figure { margin: 14px 0; display: flex; flex-direction: column; }
+    figure[data-align="left"] { align-items: flex-start; }
+    figure[data-align="center"] { align-items: center; }
+    figure[data-align="right"] { align-items: flex-end; }
+    figure img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); }
+    figcaption { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .exp-img-missing { padding: 10px 14px; border: 1px dashed var(--border); border-radius: 8px; font-size: 12px; color: var(--muted); }
+    .exp-code-wrap { margin: 12px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
+    .exp-code-lang { font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); padding: 5px 12px; border-bottom: 1px solid var(--border); }
+    pre.syntax-code { margin: 0; padding: 12px 14px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; }
+    pre.syntax-code code { background: transparent; padding: 0; font-size: inherit; }
+    .tok-keyword { color: ${isDark ? '#7dd3fc' : '#0f5e7a'}; font-weight: 600; }
+    .tok-string { color: ${isDark ? '#86efac' : '#166534'}; }
+    .tok-comment { color: var(--muted); font-style: italic; }
+    .tok-number { color: ${isDark ? '#fdba74' : '#b45309'}; }
+    .tok-var, .tok-key { color: ${isDark ? '#c4b5fd' : '#6d28d9'}; }
+    .tok-flag { color: ${isDark ? '#fca5a5' : '#9f1239'}; }
+    .exp-table-wrap { margin: 12px 0; overflow-x: auto; }
+    .exp-table { width: 100%; border-collapse: collapse; border: 1px solid var(--border); font-size: 13.5px; }
+    .exp-table th, .exp-table td { border: 1px solid var(--border); padding: 8px 11px; text-align: left; vertical-align: top; word-break: break-word; }
+    .exp-table thead th { background: var(--surface); font-weight: 600; }
+    .exp-table tbody tr:nth-child(even) { background: var(--stripe); }
+    @media print { body { background: #fff; padding: 0; } .page { border: none; max-width: 100%; padding: 0; } }
+  </style>
+</head>
+<body>
+  <article class="page">
+    <header class="doc-header">
+      <h1 class="doc-title">${esc(title)}</h1>
+      <div class="doc-meta">Exported from SysAdmin Ops Desk${filename ? ` &bull; ${esc(filename)}` : ''} &bull; ${esc(exportDate)}</div>
+    </header>
+    <main>${bodyHtml}</main>
+  </article>
+</body>
+</html>`;
+    },
+
+    async exportActiveNoteToHtml() {
+      const { kernel, storage } = this._ctx;
+      if (!this._activeFilename) {
+        kernel.toast('Open a note first before exporting to HTML', 'warning');
+        return;
+      }
+      try {
+        const md = this._getCurrentMarkdownText();
+        const titleInput = this._container?.querySelector('#notion-page-title');
+        const pageTitle = titleInput ? titleInput.value.trim() : '';
+        const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+
+        const htmlDoc = await this.buildStandaloneHtml(pageTitle, md, {
+          filename: this._activeFilename,
+          theme,
+          resolveAssetDataUrl: async (relPath) => {
+            const blob = await storage.readAssetBlob(relPath);
+            return this._blobToDataUrl(blob);
+          }
+        });
+
+        const baseName = (this._activeFilename.split('/').pop() || 'note').replace(/\.md$/i, '');
+        const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${baseName}.html`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        kernel.toast(`Exported ${baseName}.html`, 'success');
+      } catch (err) {
+        kernel.toast(`HTML export failed: ${err.message}`, 'error');
+      }
     },
 
     _scheduleAutoSave() {

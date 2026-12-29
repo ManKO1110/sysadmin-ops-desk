@@ -128,7 +128,7 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.0.10',
+    version: '1.1.0',
     activeModuleId: 'notes',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
@@ -180,7 +180,8 @@ function createSandbox() {
     'notes-media.js',
     'notes-editor.js',
     'notes.js',
-    'utilities.js'
+    'utilities.js',
+    'timeoff.js'
   ];
   for (const file of orderedScripts) {
     const code = fs.readFileSync(path.join(ROOT, 'js', file), 'utf8');
@@ -194,6 +195,8 @@ function createSandbox() {
     notesCodec: sandbox.window.NotesCodec,
     notesMedia: sandbox.window.NotesMedia,
     notesModule: modules.get('notes'),
+    timeoffCalc: sandbox.window.TimeoffCalc,
+    timeoffModule: modules.get('timeoff'),
     utils: sandbox.window.OpsUtilities,
     bus,
     kernel,
@@ -573,10 +576,10 @@ async function runTests() {
     assert.ok(css.includes('.syntax-code .tok-keyword'), 'Missing syntax highlighting rules in style.css');
 
     // v1.0.9 modular Notes scripts & semantic Light/Dark color tokens
-    for (const mod of ['notes-schema.js', 'notes-codec.js', 'notes-islands.js', 'notes-media.js', 'notes-editor.js']) {
+    for (const mod of ['notes-schema.js', 'notes-codec.js', 'notes-islands.js', 'notes-media.js', 'notes-editor.js', 'timeoff.js']) {
       assert.ok(html.includes(`src="js/${mod}"`), `Missing js/${mod} script tag in index.html`);
     }
-    for (const token of ['--note-fg-red', '--note-fg-blue', '--note-bg-yellow', '--note-bg-green', '--notes-sidebar-width', '--topbar-height: 44px', '.view-header-compact']) {
+    for (const token of ['--note-fg-red', '--note-fg-blue', '--note-bg-yellow', '--note-bg-green', '--notes-sidebar-width', '--topbar-height: 44px', '.view-header-compact', '.note-col-resizer', '.timeoff-kpi-grid']) {
       assert.ok(css.includes(token), `Missing ${token} in style.css`);
     }
   });
@@ -906,6 +909,103 @@ async function runTests() {
       return origRead(p);
     };
     await assert.rejects(() => notesModule.scanUnusedAssets(), /fail-closed/i);
+  });
+
+  await test('22. v1.1.0 Notes: nested lists, <ol start="N"> split by image, table widths metadata & standalone HTML export', async () => {
+    const { notesCodec, notesModule } = createSandbox();
+
+    // A) 3-level nested bulleted list + numbered list split around image + table width metadata
+    const md = [
+      '# Deployment Guide',
+      '',
+      '- Parent A',
+      '  - Child A1',
+      '    - Grandchild A1a',
+      '  - Child A2',
+      '- Parent B',
+      '',
+      '1. Drain node',
+      '',
+      '![Step Screenshot](assets/2026-12/img_20261229_010000_ab12.webp)',
+      '',
+      '2. Verify health',
+      '3. Re-enable ingress',
+      '',
+      '<!-- table-widths: 180,260; table-w: 480 -->',
+      '| Service | Status |',
+      '| --- | --- |',
+      '| nginx | OK |',
+      ''
+    ].join('\n');
+
+    const parsed = notesCodec.parseMarkdownToCanonicalHtml(md);
+    assert.ok(parsed.html.includes('<ul><li>Parent A<ul><li>Child A1<ul><li>Grandchild A1a</li></ul></li><li>Child A2</li></ul></li><li>Parent B</li></ul>'), `Nested UL failed: ${parsed.html}`);
+    assert.ok(parsed.html.includes('<ol start="2"><li>Verify health</li><li>Re-enable ingress</li></ol>'), `Split OL start="2" failed: ${parsed.html}`);
+    assert.ok(parsed.html.includes('data-col-widths="180,260"') && parsed.html.includes('data-table-width="480"'), `Table widths attrs missing: ${parsed.html}`);
+
+    const roundTripped = notesCodec.serializeCanonicalHtmlToMarkdown(parsed.pageTitle, parsed.html);
+    assert.strictEqual(roundTripped, md);
+
+    // B) Standalone HTML export embeds Base64 image, syntax highlighting & table widths
+    const exportedHtml = await notesModule.buildStandaloneHtml('Deployment Guide', md + '\n```bash\nsystemctl restart nginx\n```\n', {
+      filename: 'deploy.md',
+      theme: 'light',
+      resolveAssetDataUrl: async () => 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4'
+    });
+    assert.ok(exportedHtml.startsWith('<!DOCTYPE html>'));
+    assert.ok(exportedHtml.includes('src="data:image/webp;base64,UklGRh4AAABXRUJQVlA4"'), 'Exported HTML must embed Base64 image');
+    assert.ok(exportedHtml.includes('<colgroup><col style="width:180px"><col style="width:260px"></colgroup>'), 'Exported HTML must preserve column widths');
+    assert.ok(exportedHtml.includes('tok-keyword'), 'Exported HTML must include syntax highlighting');
+    assert.ok(exportedHtml.includes('<ol start="2">'), 'Exported HTML must preserve numbered list start');
+  });
+
+  await test('23. Timeoff Record: OT Earn <8h auto -1h meal rule, >=8h 0h meal, overnight shift, Spend balance & storage CRUD', async () => {
+    const { storage, timeoffCalc } = createSandbox();
+
+    // Formula verification: < 8h => -1h meal; >= 8h => 0h meal; overnight handled cleanly
+    const shortShift = timeoffCalc.computeDurationHours('09:00', '15:00');
+    assert.strictEqual(shortShift.rawHours, 6);
+    assert.strictEqual(shortShift.overnight, false);
+    assert.strictEqual(timeoffCalc.defaultEarnMealHours(shortShift.rawHours), 1);
+    assert.strictEqual(timeoffCalc.computeNetHours(shortShift.rawHours, 1), 5);
+
+    const exactEight = timeoffCalc.computeDurationHours('09:00', '17:00');
+    assert.strictEqual(exactEight.rawHours, 8);
+    assert.strictEqual(timeoffCalc.defaultEarnMealHours(exactEight.rawHours), 0);
+    assert.strictEqual(timeoffCalc.computeNetHours(exactEight.rawHours, 0), 8);
+
+    const longShift = timeoffCalc.computeDurationHours('09:00', '18:00');
+    assert.strictEqual(longShift.rawHours, 9);
+    assert.strictEqual(timeoffCalc.defaultEarnMealHours(longShift.rawHours), 0);
+    assert.strictEqual(timeoffCalc.computeNetHours(longShift.rawHours, 0), 9);
+
+    const nightShift = timeoffCalc.computeDurationHours('22:00', '03:00');
+    assert.strictEqual(nightShift.rawHours, 5);
+    assert.strictEqual(nightShift.overnight, true);
+    assert.strictEqual(timeoffCalc.defaultEarnMealHours(nightShift.rawHours), 1);
+    assert.strictEqual(timeoffCalc.computeNetHours(nightShift.rawHours, 0.5), 4.5);
+
+    // Storage persistence + backward-compatible normalization + balance summary
+    const root = new MockDirectoryHandle('timeoff-ws');
+    await storage._mountHandle(root);
+    const r1 = storage.saveTimeoffRecord({ date: '2026-12-20', type: 'earn', startTime: '09:00', endTime: '15:00', rawHours: 6, mealHours: 1, netHours: 5, notes: 'Weekend patching', customTag: 'keep-me' });
+    const r2 = storage.saveTimeoffRecord({ date: '2026-12-22', type: 'earn', startTime: '09:00', endTime: '18:00', rawHours: 9, mealHours: 0, netHours: 9, notes: 'DC migration' });
+    const r3 = storage.saveTimeoffRecord({ date: '2026-12-24', type: 'spend', rawHours: 4, mealHours: 0, netHours: 4, notes: 'Half day off' });
+
+    const sum = timeoffCalc.summarizeRecords(storage.getTimeoffRecords());
+    assert.strictEqual(sum.totalEarned, 14);
+    assert.strictEqual(sum.totalSpent, 4);
+    assert.strictEqual(sum.balance, 10);
+    assert.strictEqual(sum.balanceDays, 1.25);
+
+    // Unknown field preservation on normalize
+    const norm = storage._normalizeData(storage.getData());
+    const found = norm.timeoff.find((x) => x.id === r1.id);
+    assert.strictEqual(found.customTag, 'keep-me');
+
+    storage.deleteTimeoffRecord(r3.id);
+    assert.strictEqual(storage.getTimeoffRecords().length, 2);
+    assert.strictEqual(timeoffCalc.summarizeRecords(storage.getTimeoffRecords()).balance, 14);
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);
