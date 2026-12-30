@@ -27,7 +27,7 @@
           <div class="brand">
             <span class="brand-glyph" aria-hidden="true">&gt;_</span>
             <span class="brand-name">Ops Desk</span>
-            <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.1.0</span>
+            <span class="version-pill" id="app-version-pill" title="App &amp; Schema Version">v1.2.0</span>
           </div>
           <button id="sidebar-collapse-btn" class="icon-btn sidebar-collapse-btn" type="button" aria-label="Collapse modules panel" title="Collapse Modules Panel">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
@@ -176,7 +176,7 @@
     (() => {
       'use strict';
 
-      const APP_VERSION = '1.1.0';
+      const APP_VERSION = '1.2.0';
 
       /**
        * Lightweight decoupled EventBus for inter-module communication.
@@ -574,7 +574,7 @@
             box.innerHTML = `
               <p class="muted" style="margin:0 0 14px">
                 The encrypted password vault is <strong>unlocked</strong> (AES-GCM-256 / PBKDF2-SHA256).
-                It protects host passwords and generated password history and auto-locks after 15 minutes of inactivity.
+                It protects host &amp; account passwords and generated password history and auto-locks after 15 minutes of inactivity.
               </p>
               <div class="form-actions" style="justify-content:space-between">
                 <button type="button" class="btn btn-secondary" id="vault-change-pwd-btn">Change Master Password</button>
@@ -606,7 +606,7 @@
           if (!enabled) {
             form.innerHTML = `
               <div class="alert" style="margin-bottom:12px">
-                <strong>Offline Encryption Warning:</strong> Host passwords and generated password history will be encrypted locally using AES-GCM-256.
+                <strong>Offline Encryption Warning:</strong> Host &amp; account passwords and generated password history will be encrypted locally using AES-GCM-256.
                 There is <strong>no password recovery</strong> if you forget your master password.
               </div>
               <div class="form-grid">
@@ -1010,5 +1010,7 @@
   <script defer src="js/snippets.js"></script>
   <script defer src="js/utilities.js"></script>
   <script defer src="js/timeoff.js"></script>
+  <script defer src="js/accounts.js"></script>
+  <script defer src="js/calendar.js"></script>
 </body>
 </html>

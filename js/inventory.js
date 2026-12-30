@@ -38,6 +38,63 @@
     return str;
   }
 
+  function ipToSortKey(ip) {
+    const m = String(ip || '').trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m) return null;
+    const nums = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    if (nums.some((n) => n < 0 || n > 255)) return null;
+    return (((nums[0] * 256 + nums[1]) * 256 + nums[2]) * 256) + nums[3];
+  }
+
+  function compareHosts(a, b, key, dir = 'asc') {
+    const mult = dir === 'desc' ? -1 : 1;
+    let cmp = 0;
+
+    if (key === 'ip') {
+      const ka = ipToSortKey(a.ip);
+      const kb = ipToSortKey(b.ip);
+      if (ka !== null && kb !== null) {
+        cmp = ka - kb;
+      } else if (ka !== null) {
+        return -1;
+      } else if (kb !== null) {
+        return 1;
+      } else {
+        cmp = String(a.ip || '').localeCompare(String(b.ip || ''), undefined, { numeric: true, sensitivity: 'base' });
+      }
+    } else if (key === 'sshPort') {
+      cmp = (Number(a.sshPort) || 0) - (Number(b.sshPort) || 0);
+    } else if (key === 'expiryDate') {
+      const da = String(a.expiryDate || '').trim();
+      const db = String(b.expiryDate || '').trim();
+      if (!da && !db) cmp = 0;
+      else if (!da) return 1; // empty expiry dates always sort last
+      else if (!db) return -1;
+      else cmp = da.localeCompare(db);
+    } else if (key === 'tags') {
+      const ta = (Array.isArray(a.tags) ? a.tags : []).join(', ');
+      const tb = (Array.isArray(b.tags) ? b.tags : []).join(', ');
+      if (!ta && !tb) cmp = 0;
+      else if (!ta) return 1;
+      else if (!tb) return -1;
+      else cmp = ta.localeCompare(tb, undefined, { numeric: true, sensitivity: 'base' });
+    } else {
+      const sa = String(a[key] ?? '');
+      const sb = String(b[key] ?? '');
+      cmp = sa.localeCompare(sb, undefined, { numeric: true, sensitivity: 'base' });
+    }
+
+    if (cmp === 0 && key !== 'hostname') {
+      cmp = String(a.hostname || '').localeCompare(String(b.hostname || ''), undefined, { numeric: true, sensitivity: 'base' });
+    }
+    return cmp * mult;
+  }
+
+  window.InventoryUtils = {
+    ipToSortKey,
+    compareHosts
+  };
+
   window.AppKernel.registerModule({
     id: MODULE_ID,
     title: 'IT Inventory',
@@ -61,6 +118,7 @@
       this._container = container;
       this._ctx = ctx;
       this._filters = { search: '', env: 'ALL', expiringOnly: false };
+      this._sort = { key: null, dir: 'asc' };
       this._revealedHostIds = new Set();
       this._selectedHostIds = new Set();
       this._isBulkUpdating = false;
@@ -153,15 +211,15 @@
                 <th class="inv-select-cell">
                   <input id="inv-select-all" type="checkbox" aria-label="Select all visible hosts" title="Select all visible hosts">
                 </th>
-                <th>Hostname</th>
-                <th>IP Address</th>
-                <th>SSH User</th>
-                <th>SSH Port</th>
-                <th>OS / Model</th>
-                <th>Environment</th>
-                <th>Tags</th>
+                <th class="sortable-th" data-sort-key="hostname">Hostname <span class="sort-ind"></span></th>
+                <th class="sortable-th" data-sort-key="ip">IP Address <span class="sort-ind"></span></th>
+                <th class="sortable-th" data-sort-key="sshUser">SSH User <span class="sort-ind"></span></th>
+                <th class="sortable-th" data-sort-key="sshPort">SSH Port <span class="sort-ind"></span></th>
+                <th class="sortable-th" data-sort-key="osModel">OS / Model <span class="sort-ind"></span></th>
+                <th class="sortable-th" data-sort-key="environment">Environment <span class="sort-ind"></span></th>
+                <th class="sortable-th" data-sort-key="tags">Tags <span class="sort-ind"></span></th>
                 <th>Password</th>
-                <th>Expiry Date</th>
+                <th class="sortable-th" data-sort-key="expiryDate">Expiry Date <span class="sort-ind"></span></th>
                 <th>SSH &amp; Actions</th>
               </tr>
             </thead>
@@ -188,6 +246,26 @@
         this.renderTable();
       });
 
+      this._container.querySelectorAll('th[data-sort-key]').forEach((th) => {
+        th.addEventListener('click', () => {
+          const key = th.dataset.sortKey;
+          if (this._sort.key === key) {
+            if (this._sort.dir === 'asc') {
+              this._sort.dir = 'desc';
+            } else {
+              this._sort.key = null;
+              this._sort.dir = 'asc';
+            }
+          } else {
+            this._sort.key = key;
+            this._sort.dir = 'asc';
+          }
+          this.updateSortIndicators();
+          this.renderTable();
+        });
+      });
+      this.updateSortIndicators();
+
       selectAllEl.addEventListener('change', () => {
         const visibleRows = this.getFilteredHosts();
         if (selectAllEl.checked) {
@@ -207,6 +285,20 @@
       this._container.querySelector('#inv-add-env-btn').addEventListener('click', () => this.openAddEnvModal());
       this._container.querySelector('#inv-export-csv').addEventListener('click', () => this.exportCsv());
       this._container.querySelector('#inv-add-btn').addEventListener('click', () => this.openHostModal());
+    },
+
+    updateSortIndicators() {
+      if (!this._container) return;
+      this._container.querySelectorAll('th[data-sort-key]').forEach((th) => {
+        const key = th.dataset.sortKey;
+        const ind = th.querySelector('.sort-ind');
+        const active = this._sort && this._sort.key === key;
+        th.classList.toggle('is-sorted', active);
+        th.setAttribute('aria-sort', active ? (this._sort.dir === 'desc' ? 'descending' : 'ascending') : 'none');
+        if (ind) {
+          ind.textContent = active ? (this._sort.dir === 'desc' ? '▼' : '▲') : '⇅';
+        }
+      });
     },
 
     updateBulkSelectionUi(visibleRows = []) {
@@ -252,7 +344,7 @@
       const warnDays = Number(storage.getSettings().expiryWarningDays) || 30;
       const q = this._filters.search.trim().toLowerCase().replace(/^#/, '');
 
-      return storage.getInventory().filter((h) => {
+      const filtered = storage.getInventory().filter((h) => {
         if (this._filters.env !== 'ALL' && h.environment !== this._filters.env) return false;
         if (this._filters.expiringOnly) {
           const d = daysUntil(h.expiryDate);
@@ -265,6 +357,11 @@
         }
         return true;
       });
+
+      if (this._sort && this._sort.key) {
+        return filtered.slice().sort((a, b) => compareHosts(a, b, this._sort.key, this._sort.dir));
+      }
+      return filtered;
     },
 
     renderTable() {

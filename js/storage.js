@@ -88,7 +88,7 @@
       return {
         meta: {
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.1.0',
+          appVersion: this.kernel ? this.kernel.version : '1.2.0',
           workspaceId: this._generateWorkspaceId(),
           createdAt: now,
           updatedAt: now,
@@ -103,7 +103,13 @@
         },
         tasks: [],
         inventory: [],
+        accounts: [],
         timeoff: [],
+        calendar: {
+          showHkHolidays: true,
+          showInventoryExpiry: true,
+          importedEvents: []
+        },
         passwordHistory: [],
         vault: {
           enabled: false
@@ -116,6 +122,7 @@
       const parsed = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
       const rawTasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
       const rawInventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
+      const rawAccounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
       const rawTimeoff = Array.isArray(parsed.timeoff) ? parsed.timeoff : [];
       const rawEnvs = Array.isArray(parsed.settings?.environments) && parsed.settings.environments.length
         ? parsed.settings.environments
@@ -129,9 +136,33 @@
         .filter((h) => h && typeof h === 'object' && !Array.isArray(h))
         .map((h) => this._normalizeHost(h, parsed.settings));
 
+      const normalizedAccounts = rawAccounts
+        .filter((a) => a && typeof a === 'object' && !Array.isArray(a))
+        .map((a) => this._normalizeAccount(a));
+
       const normalizedTimeoff = rawTimeoff
         .filter((r) => r && typeof r === 'object' && !Array.isArray(r))
         .map((r) => this._normalizeTimeoff(r));
+
+      const rawCal = parsed.calendar && typeof parsed.calendar === 'object' && !Array.isArray(parsed.calendar)
+        ? parsed.calendar
+        : {};
+      const normalizedCalendar = {
+        ...rawCal,
+        showHkHolidays: rawCal.showHkHolidays !== false,
+        showInventoryExpiry: rawCal.showInventoryExpiry !== false,
+        importedEvents: Array.isArray(rawCal.importedEvents)
+          ? rawCal.importedEvents
+            .filter((ev) => ev && typeof ev === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || '')))
+            .map((ev) => ({
+              ...ev,
+              id: String(ev.id || '').trim() || (this.kernel ? this.kernel.uid('cal') : `cal_${Date.now().toString(36)}`),
+              date: String(ev.date).slice(0, 10),
+              title: String(ev.title || 'Holiday').trim() || 'Holiday',
+              source: String(ev.source || 'ics').trim() || 'ics'
+            }))
+          : []
+      };
 
       const envSet = [];
       const seen = new Set();
@@ -163,7 +194,7 @@
           ...rawMeta,
           workspaceId: existingWsId,
           schemaVersion: SCHEMA_VERSION,
-          appVersion: this.kernel ? this.kernel.version : '1.1.0'
+          appVersion: this.kernel ? this.kernel.version : '1.2.0'
         },
         settings: {
           ...defaults.settings,
@@ -178,7 +209,9 @@
         },
         tasks: normalizedTasks,
         inventory: normalizedInventory,
+        accounts: normalizedAccounts,
         timeoff: normalizedTimeoff,
+        calendar: normalizedCalendar,
         passwordHistory: Array.isArray(parsed.passwordHistory)
           ? parsed.passwordHistory
             .filter((p) => p && typeof p === 'object' && typeof p.value === 'string' && p.value.length > 0)
@@ -248,6 +281,24 @@
         rawHours,
         mealHours,
         netHours,
+        notes: String(raw.notes ?? ''),
+        createdAt: raw.createdAt || now,
+        updatedAt: raw.updatedAt || now
+      };
+    }
+
+    _normalizeAccount(raw) {
+      const now = new Date().toISOString();
+      const safe = { ...raw };
+      delete safe.password; // Never allow plaintext account password in data.json
+      return {
+        ...safe,
+        id: String(raw.id || '').trim() || (this.kernel ? this.kernel.uid('acc') : `acc_${Date.now().toString(36)}`),
+        service: String(raw.service ?? 'Untitled Account').trim() || 'Untitled Account',
+        username: String(raw.username ?? '').trim(),
+        url: String(raw.url ?? '').trim(),
+        tags: this._normalizeTags(raw.tags),
+        hasPassword: Boolean(raw.hasPassword),
         notes: String(raw.notes ?? ''),
         createdAt: raw.createdAt || now,
         updatedAt: raw.updatedAt || now
@@ -600,8 +651,123 @@
     }
 
     // ------------------------------------------------------------------------
+    // Account Management CRUD (metadata in data.json; passwords in Vault)
+    // ------------------------------------------------------------------------
+
+    getAccounts() {
+      return Array.isArray(this._data.accounts) ? this._data.accounts : [];
+    }
+
+    saveAccount(account) {
+      if (!Array.isArray(this._data.accounts)) this._data.accounts = [];
+      const now = new Date().toISOString();
+      const safeInput = { ...(account || {}) };
+      delete safeInput.password; // Strictly never write plaintext password into data.json
+      const normalized = this._normalizeAccount(safeInput);
+      const idx = this._data.accounts.findIndex((a) => a.id === normalized.id);
+      let saved;
+      if (idx >= 0) {
+        saved = {
+          ...this._data.accounts[idx],
+          ...normalized,
+          updatedAt: now
+        };
+        this._data.accounts[idx] = saved;
+      } else {
+        saved = {
+          ...normalized,
+          id: account && account.id ? normalized.id : (this.kernel ? this.kernel.uid('acc') : `acc_${Date.now().toString(36)}`),
+          createdAt: now,
+          updatedAt: now
+        };
+        this._data.accounts.unshift(saved);
+      }
+      this.scheduleSave('accounts');
+      this.bus.emit('accounts:updated', this._data.accounts);
+      this.bus.emit('data:changed', { scope: 'accounts' });
+      return saved;
+    }
+
+    deleteAccount(accountId) {
+      if (!Array.isArray(this._data.accounts)) this._data.accounts = [];
+      this._data.accounts = this._data.accounts.filter((a) => a.id !== accountId);
+      if (this.isVaultUnlocked() && this._vaultSecrets.accountPasswords && this._vaultSecrets.accountPasswords[accountId]) {
+        delete this._vaultSecrets.accountPasswords[accountId];
+        this._persistVaultSecrets().catch((err) => {
+          console.error('[LocalStorageService] Failed cleaning account password:', err);
+        });
+      }
+      this.scheduleSave('accounts');
+      this.bus.emit('accounts:updated', this._data.accounts);
+      this.bus.emit('data:changed', { scope: 'accounts' });
+    }
+
+    // ------------------------------------------------------------------------
+    // Calendar Preferences & Imported iCalendar (.ics) Events
+    // ------------------------------------------------------------------------
+
+    getCalendarData() {
+      if (!this._data.calendar || typeof this._data.calendar !== 'object') {
+        this._data.calendar = { showHkHolidays: true, showInventoryExpiry: true, importedEvents: [] };
+      }
+      return this._data.calendar;
+    }
+
+    updateCalendarSettings(patch = {}) {
+      const cal = this.getCalendarData();
+      if (typeof patch.showHkHolidays === 'boolean') cal.showHkHolidays = patch.showHkHolidays;
+      if (typeof patch.showInventoryExpiry === 'boolean') cal.showInventoryExpiry = patch.showInventoryExpiry;
+      this.scheduleSave('calendar');
+      this.bus.emit('calendar:updated', cal);
+      this.bus.emit('data:changed', { scope: 'calendar' });
+      return cal;
+    }
+
+    saveImportedCalendarEvents(events, { replaceSource = null } = {}) {
+      const cal = this.getCalendarData();
+      const existing = Array.isArray(cal.importedEvents) ? cal.importedEvents : [];
+      const base = replaceSource
+        ? existing.filter((ev) => ev.source !== replaceSource)
+        : existing.slice();
+      const dedup = new Map();
+      for (const ev of base) {
+        dedup.set(`${ev.date}|${ev.title}|${ev.source}`, ev);
+      }
+      let added = 0;
+      for (const raw of (Array.isArray(events) ? events : [])) {
+        const date = String(raw?.date || '').slice(0, 10);
+        const title = String(raw?.title || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !title) continue;
+        const source = String(raw.source || replaceSource || 'ics').trim() || 'ics';
+        const key = `${date}|${title}|${source}`;
+        if (!dedup.has(key)) {
+          added += 1;
+          dedup.set(key, {
+            id: this.kernel ? this.kernel.uid('cal') : `cal_${Date.now().toString(36)}_${added}`,
+            date,
+            title,
+            source
+          });
+        }
+      }
+      cal.importedEvents = Array.from(dedup.values()).sort((a, b) => a.date.localeCompare(b.date));
+      this.scheduleSave('calendar');
+      this.bus.emit('calendar:updated', cal);
+      this.bus.emit('data:changed', { scope: 'calendar' });
+      return { added, total: cal.importedEvents.length };
+    }
+
+    clearImportedCalendarEvents() {
+      const cal = this.getCalendarData();
+      cal.importedEvents = [];
+      this.scheduleSave('calendar');
+      this.bus.emit('calendar:updated', cal);
+      this.bus.emit('data:changed', { scope: 'calendar' });
+    }
+
+    // ------------------------------------------------------------------------
     // Encrypted Secrets Vault (Web Crypto PBKDF2-SHA256 + AES-GCM-256)
-    // Protects host passwords and generated passwordHistory at rest.
+    // Protects host passwords, account passwords, and passwordHistory at rest.
     // ------------------------------------------------------------------------
 
     isVaultSupported() {
@@ -712,6 +878,7 @@
       const existingHistory = Array.isArray(this._data.passwordHistory) ? this._data.passwordHistory.slice(0, 20) : [];
       const secretsObj = {
         hostPasswords: {},
+        accountPasswords: {},
         passwordHistory: existingHistory
       };
       const encryptedSecrets = await this._aesEncryptString(key, JSON.stringify(secretsObj));
@@ -734,6 +901,7 @@
       this.bus.emit('vault:unlocked', { enabled: true });
       this.bus.emit('utilities:passwords-updated', this._vaultSecrets.passwordHistory);
       this.bus.emit('inventory:updated', this._data.inventory);
+      this.bus.emit('accounts:updated', this._data.accounts);
     }
 
     async unlockVault(masterPassword) {
@@ -757,13 +925,14 @@
         throw new Error('Incorrect master password.');
       }
 
-      let decryptedSecrets = { hostPasswords: {}, passwordHistory: [] };
+      let decryptedSecrets = { hostPasswords: {}, accountPasswords: {}, passwordHistory: [] };
       if (vault.secrets && vault.secrets.iv && vault.secrets.ct) {
         try {
           const jsonStr = await this._aesDecryptString(key, vault.secrets);
           const parsed = JSON.parse(jsonStr);
           decryptedSecrets = {
             hostPasswords: parsed && typeof parsed.hostPasswords === 'object' && parsed.hostPasswords ? parsed.hostPasswords : {},
+            accountPasswords: parsed && typeof parsed.accountPasswords === 'object' && parsed.accountPasswords ? parsed.accountPasswords : {},
             passwordHistory: Array.isArray(parsed?.passwordHistory) ? parsed.passwordHistory.slice(0, 20) : []
           };
         } catch (err) {
@@ -777,6 +946,7 @@
       this.bus.emit('vault:unlocked', { enabled: true });
       this.bus.emit('utilities:passwords-updated', this._vaultSecrets.passwordHistory);
       this.bus.emit('inventory:updated', this._data.inventory);
+      this.bus.emit('accounts:updated', this._data.accounts);
     }
 
     lockVault(reason = 'manual') {
@@ -791,6 +961,7 @@
         this.bus.emit('vault:locked', { reason });
         this.bus.emit('utilities:passwords-updated', []);
         this.bus.emit('inventory:updated', this._data.inventory);
+        this.bus.emit('accounts:updated', this._data.accounts);
       }
     }
 
@@ -846,6 +1017,37 @@
       await this._persistVaultSecrets();
       this.bus.emit('inventory:updated', this._data.inventory);
       this.bus.emit('data:changed', { scope: 'inventory' });
+    }
+
+    getAccountPassword(accountId) {
+      if (!this.isVaultUnlocked()) {
+        throw new Error('Vault is locked.');
+      }
+      this._touchVaultIdleTimer();
+      if (!this._vaultSecrets.accountPasswords) this._vaultSecrets.accountPasswords = {};
+      return this._vaultSecrets.accountPasswords[accountId] || '';
+    }
+
+    async setAccountPassword(accountId, password) {
+      if (!this.isVaultEnabled() || !this.isVaultUnlocked()) {
+        throw new Error('Unlock or set up the Master Password Vault first.');
+      }
+      const acc = this._data.accounts.find((a) => a.id === accountId);
+      if (!acc) throw new Error('Account not found.');
+
+      if (!this._vaultSecrets.accountPasswords) this._vaultSecrets.accountPasswords = {};
+      const val = String(password ?? '');
+      if (val) {
+        this._vaultSecrets.accountPasswords[accountId] = val;
+        acc.hasPassword = true;
+      } else {
+        delete this._vaultSecrets.accountPasswords[accountId];
+        acc.hasPassword = false;
+      }
+      this._touchVaultIdleTimer();
+      await this._persistVaultSecrets();
+      this.bus.emit('accounts:updated', this._data.accounts);
+      this.bus.emit('data:changed', { scope: 'accounts' });
     }
 
     getPasswordHistory() {

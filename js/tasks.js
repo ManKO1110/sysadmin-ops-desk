@@ -45,8 +45,13 @@
       }
       this.renderShell();
       this.renderBoard();
-      if (ctx.params && ctx.params.openNewModal) {
-        this.openTaskModal();
+      if (ctx.params && ctx.params.editTaskId) {
+        const target = ctx.storage.getTasks().find((t) => t.id === ctx.params.editTaskId);
+        if (target) {
+          this.openTaskModal(target);
+        }
+      } else if (ctx.params && ctx.params.openNewModal) {
+        this.openTaskModal(null, { defaultDueDate: ctx.params.defaultDueDate || '' });
       }
     },
 
@@ -229,10 +234,11 @@
       return card;
     },
 
-    openTaskModal(existingTask = null) {
+    openTaskModal(existingTask = null, options = {}) {
       const { kernel, storage } = this._ctx;
       const isEdit = Boolean(existingTask);
       const hosts = storage.getInventory();
+      const initialDueDate = existingTask?.dueDate || (options && options.defaultDueDate) || '';
 
       const form = document.createElement('form');
       form.innerHTML = `
@@ -262,7 +268,7 @@
           </div>
           <div class="form-field">
             <label for="task-f-due">Due Date</label>
-            <input id="task-f-due" class="input mono" type="date" value="${kernel.escapeHtml(existingTask?.dueDate || '')}">
+            <input id="task-f-due" class="input mono" type="date" value="${kernel.escapeHtml(initialDueDate)}">
           </div>
           <div class="form-field full">
             <label for="task-f-desc">Notes / Runbook Steps</label>

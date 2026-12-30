@@ -714,28 +714,49 @@
 
       // Flow block conversions: p, h1, h2, h3, blockquote, ul, ol, checklist
       const targetEl = range ? getClosestEditableBlock(range.startContainer) : currentTop;
-      const existingHtml = targetEl && !targetEl.classList.contains('note-island')
-        ? targetEl.innerHTML.replace(/<span\b[^>]*note-check-box[^>]*><\/span>/gi, '').trim()
-        : '';
+      const getOwnInnerHtml = (nodeEl) => {
+        if (!nodeEl || nodeEl.classList.contains('note-island')) return '';
+        const clone = nodeEl.cloneNode(true);
+        clone.querySelectorAll('span.note-check-box, ul, ol').forEach((n) => n.remove());
+        return clone.innerHTML.trim();
+      };
+      const existingHtml = getOwnInnerHtml(targetEl);
       const safeInner = (payload.clearText ? '' : existingHtml) || '<br>';
 
       if (type === 'ul' || type === 'ol' || type === 'checklist') {
-        const list = document.createElement(type === 'ol' ? 'ol' : 'ul');
-        if (type === 'checklist') list.className = 'note-checklist';
+        const listTag = type === 'ol' ? 'ol' : 'ul';
+        const isChecklist = type === 'checklist';
         const li = document.createElement('li');
-        if (type === 'checklist') li.setAttribute('data-checked', payload.checked ? 'true' : 'false');
+        if (isChecklist) li.setAttribute('data-checked', payload.checked ? 'true' : 'false');
         li.innerHTML = safeInner;
-        list.appendChild(li);
 
-        if (targetEl && targetEl.tagName.toLowerCase() === 'li' && targetEl.parentElement) {
-          targetEl.parentElement.replaceWith(list);
-        } else if (currentTop && !currentTop.classList.contains('note-island')) {
-          currentTop.replaceWith(list);
+        // If converting a paragraph directly below an identical list, merge into that list (Notion-style)
+        const prevSib = (currentTop && (!targetEl || targetEl.tagName.toLowerCase() !== 'li'))
+          ? currentTop.previousElementSibling
+          : null;
+        const canMergePrev = prevSib &&
+          prevSib.tagName.toLowerCase() === listTag &&
+          (isChecklist ? prevSib.classList.contains('note-checklist') : !prevSib.classList.contains('note-checklist')) &&
+          currentTop && !currentTop.classList.contains('note-island');
+
+        if (canMergePrev) {
+          prevSib.appendChild(li);
+          currentTop.remove();
         } else {
-          editorRoot.appendChild(list);
+          const list = document.createElement(listTag);
+          if (isChecklist) list.className = 'note-checklist';
+          list.appendChild(li);
+          if (targetEl && targetEl.tagName.toLowerCase() === 'li' && targetEl.parentElement) {
+            targetEl.parentElement.replaceWith(list);
+          } else if (currentTop && !currentTop.classList.contains('note-island')) {
+            currentTop.replaceWith(list);
+          } else {
+            editorRoot.appendChild(list);
+          }
         }
         Islands.hydrateChecklists(editorRoot, islandCallbacks);
-        placeCaretAtEnd(li);
+        if (payload.caretPosition === 'start') placeCaretAtStart(li);
+        else placeCaretAtEnd(li);
         notifyDirty(true);
         return;
       }
@@ -745,18 +766,51 @@
       el.innerHTML = safeInner;
       if (targetEl && targetEl.tagName.toLowerCase() === 'li' && targetEl.parentElement) {
         const parentList = targetEl.parentElement;
-        if (parentList.children.length <= 1) {
+        const parentTag = parentList.tagName.toLowerCase();
+        const isChecklist = parentTag === 'ul' && parentList.classList.contains('note-checklist');
+
+        // Split parentList IN PLACE around targetEl (instead of moving el to end of list)
+        const directLis = Array.from(parentList.children).filter((c) => c.tagName && c.tagName.toLowerCase() === 'li');
+        const liIdx = directLis.indexOf(targetEl);
+        const trailingLis = liIdx >= 0 ? directLis.slice(liIdx + 1) : [];
+        const nestedLists = Array.from(targetEl.children).filter((c) => {
+          const ct = c.tagName && c.tagName.toLowerCase();
+          return ct === 'ul' || ct === 'ol';
+        });
+
+        // Remove targetEl from parentList
+        targetEl.remove();
+
+        // Determine insertion anchor for el
+        let anchorAfter = null;
+        if (parentList.children.length === 0) {
           parentList.replaceWith(el);
+          anchorAfter = el;
         } else {
           parentList.insertAdjacentElement('afterend', el);
-          targetEl.remove();
+          anchorAfter = el;
+        }
+
+        // Preserve any nested child lists right after el
+        nestedLists.forEach((sub) => {
+          anchorAfter.insertAdjacentElement('afterend', sub);
+          anchorAfter = sub;
+        });
+
+        // Move trailing sibling <li>s into a continuation list right after el
+        if (trailingLis.length > 0) {
+          const contList = document.createElement(parentTag);
+          if (isChecklist) contList.className = 'note-checklist';
+          trailingLis.forEach((tLi) => contList.appendChild(tLi));
+          anchorAfter.insertAdjacentElement('afterend', contList);
         }
       } else if (currentTop && !currentTop.classList.contains('note-island')) {
         currentTop.replaceWith(el);
       } else {
         editorRoot.appendChild(el);
       }
-      placeCaretAtEnd(el);
+      if (payload.caretPosition === 'start') placeCaretAtStart(el);
+      else placeCaretAtEnd(el);
       notifyDirty(true);
     }
 
@@ -1340,8 +1394,8 @@
       const rawText = (blockEl.textContent || '').replace(/\u00A0/g, ' ');
       const tag = blockEl.tagName.toLowerCase();
 
-      // Live Markdown shortcuts on plain paragraph
-      if (tag === 'p') {
+      // Live Markdown shortcuts on plain paragraph (including browser-synthesized <div>)
+      if (tag === 'p' || tag === 'div') {
         const shortcuts = [
           { re: /^#\s$/, type: 'h1' },
           { re: /^##\s$/, type: 'h2' },
@@ -1453,7 +1507,27 @@
         }
       }
 
-      const blockEl = getClosestEditableBlock(range.startContainer);
+      // Robustly resolve active <li> even when caret is inside nested tags or on <ul>/<ol>
+      const resolveLiFromNode = (node, offset = 0) => {
+        if (!node) return null;
+        if (node.nodeType === 3) {
+          const found = node.parentElement ? node.parentElement.closest('li') : null;
+          return found && editorRoot.contains(found) ? found : null;
+        }
+        if (node.nodeType === 1) {
+          const direct = node.closest('li');
+          if (direct && editorRoot.contains(direct)) return direct;
+          const nt = node.tagName.toLowerCase();
+          if ((nt === 'ul' || nt === 'ol') && editorRoot.contains(node)) {
+            const child = node.children[Math.min(offset, Math.max(0, node.children.length - 1))];
+            if (child && child.tagName.toLowerCase() === 'li') return child;
+          }
+        }
+        return null;
+      };
+
+      const activeLi = resolveLiFromNode(range.startContainer, range.startOffset);
+      const blockEl = activeLi || getClosestEditableBlock(range.startContainer);
       if (!blockEl) return;
       const tag = blockEl.tagName.toLowerCase();
 
@@ -1475,6 +1549,7 @@
       };
 
       const restoreLiTextOffset = (liEl, targetOffset) => {
+        editorRoot.focus();
         let remaining = targetOffset;
         const walker = document.createTreeWalker(liEl, NodeFilter.SHOW_TEXT, {
           acceptNode(node) {
@@ -1513,16 +1588,31 @@
         }
       };
 
-      const indentListItem = (liEl) => {
+      const indentListItem = (liEl, { skipSnapshot = false, preserveCaret = true } = {}) => {
         const parentList = liEl.parentElement;
         if (!parentList) return false;
-        const prevLi = liEl.previousElementSibling;
-        if (!prevLi || prevLi.tagName.toLowerCase() !== 'li') return false;
-
-        pushSnapshotNow();
-        const offset = measureLiTextOffset(liEl, range);
         const listTag = parentList.tagName.toLowerCase();
         const isChecklist = listTag === 'ul' && parentList.classList.contains('note-checklist');
+
+        let prevLi = liEl.previousElementSibling;
+        if (!prevLi || prevLi.tagName.toLowerCase() !== 'li') {
+          // If user created two separate adjacent lists of the same kind, nest under the previous list's last <li>
+          const prevList = parentList.previousElementSibling;
+          if (
+            prevList &&
+            prevList.tagName.toLowerCase() === listTag &&
+            (isChecklist ? prevList.classList.contains('note-checklist') : !prevList.classList.contains('note-checklist')) &&
+            prevList.lastElementChild &&
+            prevList.lastElementChild.tagName.toLowerCase() === 'li'
+          ) {
+            prevLi = prevList.lastElementChild;
+          } else {
+            return false;
+          }
+        }
+
+        if (!skipSnapshot) pushSnapshotNow();
+        const offset = preserveCaret ? measureLiTextOffset(liEl, range) : 0;
 
         let childList = Array.from(prevLi.children).reverse().find((c) => {
           const ct = c.tagName && c.tagName.toLowerCase();
@@ -1535,20 +1625,27 @@
           prevLi.appendChild(childList);
         }
         childList.appendChild(liEl);
+        if (parentList.children.length === 0) parentList.remove();
         if (isChecklist) Islands.hydrateChecklists(editorRoot, islandCallbacks);
-        restoreLiTextOffset(liEl, offset);
+        if (preserveCaret) restoreLiTextOffset(liEl, offset);
         notifyDirty(true);
         return true;
       };
 
-      const outdentListItem = (liEl) => {
+      const outdentListItem = (liEl, { skipSnapshot = false, preserveCaret = true, convertRootToP = false } = {}) => {
         const parentList = liEl.parentElement;
         if (!parentList) return false;
         const grandLi = parentList.parentElement ? parentList.parentElement.closest('li') : null;
-        if (!grandLi || !editorRoot.contains(grandLi)) return false;
+        if (!grandLi || !editorRoot.contains(grandLi)) {
+          if (convertRootToP) {
+            insertOrConvertBlock('p', { caretPosition: 'start' });
+            return true;
+          }
+          return false;
+        }
 
-        pushSnapshotNow();
-        const offset = measureLiTextOffset(liEl, range);
+        if (!skipSnapshot) pushSnapshotNow();
+        const offset = preserveCaret ? measureLiTextOffset(liEl, range) : 0;
         const listTag = parentList.tagName.toLowerCase();
         const isChecklist = listTag === 'ul' && parentList.classList.contains('note-checklist');
 
@@ -1577,23 +1674,47 @@
         grandLi.insertAdjacentElement('afterend', liEl);
         if (parentList.children.length === 0) parentList.remove();
         if (isChecklist) Islands.hydrateChecklists(editorRoot, islandCallbacks);
-        restoreLiTextOffset(liEl, offset);
+        if (preserveCaret) restoreLiTextOffset(liEl, offset);
         notifyDirty(true);
         return true;
       };
 
-      if (e.key === 'Tab' && tag === 'li') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          outdentListItem(blockEl);
-        } else {
-          indentListItem(blockEl);
+      if (e.key === 'Tab') {
+        if (activeLi) {
+          e.preventDefault();
+          // Collect all selected <li> elements if user highlighted multiple list rows
+          const endLi = resolveLiFromNode(range.endContainer, range.endOffset);
+          if (!range.collapsed && endLi && endLi !== activeLi) {
+            const allLis = Array.from(editorRoot.querySelectorAll('li'));
+            const sIdx = allLis.indexOf(activeLi);
+            const eIdx = allLis.indexOf(endLi);
+            if (sIdx >= 0 && eIdx >= sIdx) {
+              pushSnapshotNow();
+              const targets = allLis.slice(sIdx, eIdx + 1);
+              if (e.shiftKey) {
+                for (let i = targets.length - 1; i >= 0; i -= 1) {
+                  outdentListItem(targets[i], { skipSnapshot: true, preserveCaret: false });
+                }
+              } else {
+                for (const t of targets) {
+                  indentListItem(t, { skipSnapshot: true, preserveCaret: false });
+                }
+              }
+              placeCaretAtEnd(endLi);
+              return;
+            }
+          }
+          if (e.shiftKey) {
+            outdentListItem(activeLi, { convertRootToP: true });
+          } else {
+            indentListItem(activeLi);
+          }
+          return;
         }
-        return;
       }
 
       // ```lang + Enter -> Code Block Island
-      if (e.key === 'Enter' && !e.shiftKey && tag === 'p') {
+      if (e.key === 'Enter' && !e.shiftKey && (tag === 'p' || tag === 'div')) {
         const txt = (blockEl.textContent || '').trim();
         const fence = txt.match(/^```([a-zA-Z0-9_-]*)$/);
         if (fence) {
@@ -1620,15 +1741,19 @@
         return;
       }
 
-      // Enter inside empty nested <li> -> outdent one level (Notion behavior)
+      // Enter inside empty <li> -> outdent if nested, or exit cleanly to <p> (avoiding Chromium <div>)
       if (e.key === 'Enter' && !e.shiftKey && tag === 'li') {
         const liClone = blockEl.cloneNode(true);
         liClone.querySelectorAll('.note-check-box, ul, ol').forEach((el) => el.remove());
         const ownText = (liClone.textContent || '').trim();
         const isNestedLi = Boolean(blockEl.parentElement && blockEl.parentElement.parentElement && blockEl.parentElement.parentElement.closest('li'));
-        if (!ownText && isNestedLi) {
+        if (!ownText) {
           e.preventDefault();
-          outdentListItem(blockEl);
+          if (isNestedLi) {
+            outdentListItem(blockEl);
+          } else {
+            insertOrConvertBlock('p', { clearText: true, caretPosition: 'start' });
+          }
           return;
         }
       }
@@ -1641,7 +1766,7 @@
         liClone.querySelectorAll('.note-check-box, ul, ol').forEach((el) => el.remove());
         const plainText = (liClone.textContent || '').trim();
         if (!plainText) {
-          insertOrConvertBlock('p', { clearText: true });
+          insertOrConvertBlock('p', { clearText: true, caretPosition: 'start' });
           return;
         }
         const nextLi = document.createElement('li');
@@ -1687,25 +1812,30 @@
         }
       }
 
-      // Backspace at start of block directly after an island: select island instead of silently destroying it
+      // Backspace at start of block: outdent/convert list in-place keeping caret at column 0, or select preceding island
       if (e.key === 'Backspace' && range.collapsed) {
-        const pre = document.createRange();
-        pre.selectNodeContents(blockEl);
-        pre.setEnd(range.startContainer, range.startOffset);
-        if (pre.toString().length === 0) {
+        const preLen = tag === 'li'
+          ? measureLiTextOffset(blockEl, range)
+          : (() => {
+              const pre = document.createRange();
+              pre.selectNodeContents(blockEl);
+              pre.setEnd(range.startContainer, range.startOffset);
+              return pre.toString().length;
+            })();
+        if (preLen === 0) {
           if (tag === 'li') {
             const isNestedLi = Boolean(blockEl.parentElement && blockEl.parentElement.parentElement && blockEl.parentElement.parentElement.closest('li'));
             e.preventDefault();
             if (isNestedLi) {
               outdentListItem(blockEl);
             } else {
-              insertOrConvertBlock('p');
+              insertOrConvertBlock('p', { caretPosition: 'start' });
             }
             return;
           }
           if (tag === 'blockquote' || tag === 'h1' || tag === 'h2' || tag === 'h3') {
             e.preventDefault();
-            insertOrConvertBlock('p');
+            insertOrConvertBlock('p', { caretPosition: 'start' });
             return;
           }
           const top = getTopLevelBlock(blockEl);

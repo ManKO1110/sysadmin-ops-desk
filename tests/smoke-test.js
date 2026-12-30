@@ -128,7 +128,7 @@ function createSandbox() {
 
   let uidSeq = 1;
   const kernel = {
-    version: '1.1.0',
+    version: '1.2.0',
     activeModuleId: 'notes',
     uid(prefix) { return `${prefix}_test_${uidSeq++}`; },
     toast(msg, type) { toasts.push({ msg, type }); },
@@ -144,6 +144,10 @@ function createSandbox() {
     }
   };
 
+  class SandboxURL extends URL {}
+  SandboxURL.createObjectURL = () => `blob:mock-${++urlSeq}`;
+  SandboxURL.revokeObjectURL = (u) => revokedUrls.push(u);
+
   const sandbox = {
     window: {},
     document: { addEventListener() {}, removeEventListener() {} },
@@ -151,10 +155,7 @@ function createSandbox() {
     removeEventListener() {},
     Blob: FakeBlob,
     crypto: nodeCrypto.webcrypto,
-    URL: {
-      createObjectURL: () => `blob:mock-${++urlSeq}`,
-      revokeObjectURL: (u) => revokedUrls.push(u)
-    },
+    URL: SandboxURL,
     console,
     setTimeout,
     clearTimeout,
@@ -174,6 +175,7 @@ function createSandbox() {
   const orderedScripts = [
     'storage.js',
     'syntax.js',
+    'inventory.js',
     'notes-schema.js',
     'notes-codec.js',
     'notes-islands.js',
@@ -181,7 +183,9 @@ function createSandbox() {
     'notes-editor.js',
     'notes.js',
     'utilities.js',
-    'timeoff.js'
+    'timeoff.js',
+    'accounts.js',
+    'calendar.js'
   ];
   for (const file of orderedScripts) {
     const code = fs.readFileSync(path.join(ROOT, 'js', file), 'utf8');
@@ -191,12 +195,17 @@ function createSandbox() {
   return {
     storage: sandbox.window.StorageService,
     syntax: sandbox.window.SyntaxHighlighter,
+    inventoryUtils: sandbox.window.InventoryUtils,
     notesSchema: sandbox.window.NotesSchema,
     notesCodec: sandbox.window.NotesCodec,
     notesMedia: sandbox.window.NotesMedia,
     notesModule: modules.get('notes'),
     timeoffCalc: sandbox.window.TimeoffCalc,
     timeoffModule: modules.get('timeoff'),
+    accountsUtils: sandbox.window.AccountsUtils,
+    accountsModule: modules.get('accounts'),
+    calendarUtils: sandbox.window.CalendarUtils,
+    calendarModule: modules.get('calendar'),
     utils: sandbox.window.OpsUtilities,
     bus,
     kernel,
@@ -575,11 +584,11 @@ async function runTests() {
     assert.ok(css.includes('.notion-table tbody tr:nth-child(even)'), 'Missing table alternating row rule in style.css');
     assert.ok(css.includes('.syntax-code .tok-keyword'), 'Missing syntax highlighting rules in style.css');
 
-    // v1.0.9 modular Notes scripts & semantic Light/Dark color tokens
-    for (const mod of ['notes-schema.js', 'notes-codec.js', 'notes-islands.js', 'notes-media.js', 'notes-editor.js', 'timeoff.js']) {
+    // v1.0.9+ modular scripts & semantic Light/Dark color tokens
+    for (const mod of ['notes-schema.js', 'notes-codec.js', 'notes-islands.js', 'notes-media.js', 'notes-editor.js', 'timeoff.js', 'accounts.js', 'calendar.js']) {
       assert.ok(html.includes(`src="js/${mod}"`), `Missing js/${mod} script tag in index.html`);
     }
-    for (const token of ['--note-fg-red', '--note-fg-blue', '--note-bg-yellow', '--note-bg-green', '--notes-sidebar-width', '--topbar-height: 44px', '.view-header-compact', '.note-col-resizer', '.timeoff-kpi-grid']) {
+    for (const token of ['--note-fg-red', '--note-fg-blue', '--note-bg-yellow', '--note-bg-green', '--notes-sidebar-width', '--topbar-height: 44px', '.view-header-compact', '.note-col-resizer', '.timeoff-kpi-grid', '.sortable-th', '.acc-tag-bar', '.calendar-mini-wrap']) {
       assert.ok(css.includes(token), `Missing ${token} in style.css`);
     }
   });
@@ -1006,6 +1015,134 @@ async function runTests() {
     storage.deleteTimeoffRecord(r3.id);
     assert.strictEqual(storage.getTimeoffRecords().length, 2);
     assert.strictEqual(timeoffCalc.summarizeRecords(storage.getTimeoffRecords()).balance, 14);
+  });
+
+  await test('24. IT Inventory sorting: IPv4 numeric order, SSH port numeric, empty expiry last & natural hostname sort', async () => {
+    const { inventoryUtils } = createSandbox();
+
+    const hosts = [
+      { hostname: 'web-10', ip: '10.0.1.10', sshPort: 2222, expiryDate: '', tags: ['edge'] },
+      { hostname: 'web-2', ip: '10.0.1.2', sshPort: 22, expiryDate: '2027-01-15', tags: ['app'] },
+      { hostname: 'web-1', ip: '10.0.1.100', sshPort: 443, expiryDate: '2026-06-01', tags: [] }
+    ];
+
+    const byIpAsc = hosts.slice().sort((a, b) => inventoryUtils.compareHosts(a, b, 'ip', 'asc'));
+    assert.deepStrictEqual(byIpAsc.map((h) => h.ip), ['10.0.1.2', '10.0.1.10', '10.0.1.100']);
+
+    const byIpDesc = hosts.slice().sort((a, b) => inventoryUtils.compareHosts(a, b, 'ip', 'desc'));
+    assert.deepStrictEqual(byIpDesc.map((h) => h.ip), ['10.0.1.100', '10.0.1.10', '10.0.1.2']);
+
+    const byHostAsc = hosts.slice().sort((a, b) => inventoryUtils.compareHosts(a, b, 'hostname', 'asc'));
+    assert.deepStrictEqual(byHostAsc.map((h) => h.hostname), ['web-1', 'web-2', 'web-10']);
+
+    const byPortAsc = hosts.slice().sort((a, b) => inventoryUtils.compareHosts(a, b, 'sshPort', 'asc'));
+    assert.deepStrictEqual(byPortAsc.map((h) => h.sshPort), [22, 443, 2222]);
+
+    const byExpAsc = hosts.slice().sort((a, b) => inventoryUtils.compareHosts(a, b, 'expiryDate', 'asc'));
+    assert.deepStrictEqual(byExpAsc.map((h) => h.expiryDate), ['2026-06-01', '2027-01-15', '']);
+  });
+
+  await test('25. Account Management: Vault AES-GCM encrypted password storage, zero plaintext in data.json, rekey & #tags', async () => {
+    const { storage, accountsUtils } = createSandbox();
+    const root = new MockDirectoryHandle('accounts-ws');
+    await storage._mountHandle(root);
+
+    // Save account with attempted plaintext password — must be stripped from data.json!
+    const acc = storage.saveAccount({
+      service: 'AWS Prod Console',
+      username: 'ops-admin@corp.local',
+      url: 'https://console.aws.amazon.com',
+      tags: ['prod', 'cloud'],
+      password: 'LEAKED_IF_STORED_PLAINTEXT',
+      notes: 'MFA hardware key'
+    });
+    assert.strictEqual('password' in acc, false, 'Plaintext password must never exist on account record');
+    assert.deepStrictEqual(Array.from(acc.tags), ['prod', 'cloud']);
+
+    // Encrypt password into Vault
+    await storage.setupVault('VaultMaster#2026');
+    await storage.setAccountPassword(acc.id, 'UltraSecretAcctPwd!88');
+    await storage.flushSave('accounts-test');
+
+    const dataFile = await root.getFileHandle('data.json');
+    const rawDisk = await (await dataFile.getFile()).text();
+    assert.strictEqual(rawDisk.includes('LEAKED_IF_STORED_PLAINTEXT'), false, 'Plaintext must never touch disk');
+    assert.strictEqual(rawDisk.includes('UltraSecretAcctPwd!88'), false, 'Encrypted account password must not appear in plaintext on disk');
+
+    // Lock, reject read, unlock, verify decryption & rekey survival
+    storage.lockVault('manual');
+    assert.throws(() => storage.getAccountPassword(acc.id), /Vault is locked/);
+    await storage.unlockVault('VaultMaster#2026');
+    assert.strictEqual(storage.getAccountPassword(acc.id), 'UltraSecretAcctPwd!88');
+
+    await storage.changeVaultPassword('VaultMaster#2026', 'RotatedVault#2027');
+    storage.lockVault('manual');
+    await storage.unlockVault('RotatedVault#2027');
+    assert.strictEqual(storage.getAccountPassword(acc.id), 'UltraSecretAcctPwd!88');
+
+    // Safe URL validator blocks javascript:
+    assert.strictEqual(accountsUtils.safeHttpUrl('javascript:alert(1)'), null);
+    assert.strictEqual(accountsUtils.safeHttpUrl('https://portal.example.com'), 'https://portal.example.com/');
+
+    storage.deleteAccount(acc.id);
+    assert.strictEqual(storage.getAccounts().length, 0);
+    storage.lockVault('manual');
+  });
+
+  await test('26. Calendar: built-in 2025-2027 HK 1823 holidays, RFC-5545 .ics parser (folded lines/multi-day) & storage dedup', async () => {
+    const { storage, calendarUtils } = createSandbox();
+    const root = new MockDirectoryHandle('calendar-ws');
+    await storage._mountHandle(root);
+
+    // Built-in official HK 1823 holidays: 17 per year x 3 years = 51
+    assert.strictEqual(calendarUtils.HK_PUBLIC_HOLIDAYS_2025_2027.length, 51);
+    assert.ok(calendarUtils.HK_PUBLIC_HOLIDAYS_2025_2027.some((h) => h.date === '2026-02-17' && h.title === '農曆年初一'));
+    assert.ok(calendarUtils.HK_PUBLIC_HOLIDAYS_2025_2027.some((h) => h.date === '2026-12-25' && h.title === '聖誕節'));
+    assert.ok(calendarUtils.HK_PUBLIC_HOLIDAYS_2025_2027.some((h) => h.date === '2027-07-01' && h.title.includes('成立紀念日')));
+
+    // RFC-5545 .ics parser with folded lines, escaped commas, VALUE=DATE multi-day span, and UTC timestamp
+    const sampleIcs = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//1823.gov.hk//HK Holidays//ZH',
+      'BEGIN:VEVENT',
+      'DTSTART;VALUE=DATE:20280101',
+      'DTEND;VALUE=DATE:20280102',
+      'SUMMARY:一月一日\\, 新年',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'DTSTART;VALUE=DATE:20280126',
+      'DTEND;VALUE=DATE:20280128',
+      'SUMMARY:農曆新年',
+      ' 假期 (2日)',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'DTSTART:20280501T010000Z',
+      'SUMMARY:Maintenance Window',
+      'END:VEVENT',
+      'END:VCALENDAR'
+    ].join('\r\n');
+
+    const parsed = calendarUtils.parseIcsText(sampleIcs, 'tc-2028');
+    assert.strictEqual(parsed.length, 4);
+    assert.strictEqual(parsed[0].date, '2028-01-01');
+    assert.strictEqual(parsed[0].title, '一月一日, 新年');
+    assert.strictEqual(parsed[1].date, '2028-01-26');
+    assert.strictEqual(parsed[1].title, '農曆新年假期 (2日)');
+    assert.strictEqual(parsed[2].date, '2028-01-27');
+    assert.strictEqual(parsed[3].date, '2028-05-01');
+
+    // Persist & dedup via storage
+    const r1 = storage.saveImportedCalendarEvents(parsed, { replaceSource: 'tc-2028' });
+    assert.strictEqual(r1.added, 4);
+    assert.strictEqual(r1.total, 4);
+    const r2 = storage.saveImportedCalendarEvents(parsed, { replaceSource: 'tc-2028' });
+    assert.strictEqual(r2.total, 4, 'Re-importing same source must replace cleanly without duplicating');
+
+    // Month grid always yields 42 cells (6x7)
+    const dec2026 = calendarUtils.getMonthGridCells(2026, 11);
+    assert.strictEqual(dec2026.length, 42);
+    assert.strictEqual(dec2026.filter((c) => c.inMonth).length, 31);
   });
 
   console.log(`\nAll ${passed} smoke tests passed.`);
